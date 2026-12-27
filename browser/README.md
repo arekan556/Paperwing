@@ -1,4 +1,4 @@
-# Peregrine Falcon 1.0 浏览器扩展
+# Peregrine Falcon 浏览器扩展
 
 适用于 Windows 上的 Chromium 版 Microsoft Edge 和 Chrome 106 及以上版本。扩展把你选中的链接发送给本机的 Peregrine Falcon，首次使用需要手动连接。
 
@@ -7,7 +7,7 @@
 1. 把完整便携包解压到固定位置，保留 `Peregrine Falcon.exe` 和同级的 `browser` 目录。
 2. 在桌面端打开 **设置 → 浏览器扩展**，在 Edge 或 Chrome 一行点 **注册连接**，再点 **打开扩展目录**。注册只对当前 Windows 用户生效。
 3. 将 `edge://extensions/` 或 `chrome://extensions/` 粘贴到对应浏览器地址栏。打开开发人员模式，点 **加载已解压的扩展**，选择含 `manifest.json` 的 `browser\extension` 目录。若另行下载了独立扩展 ZIP，解压后选择直接含 `manifest.json` 的目录，桌面程序仍需按前两步注册。
-4. 查看扩展 ID 是否为 `ibmcjdmkoiibgppmlaojiffhajnemknk`。点工具栏的 Peregrine Falcon 图标，确认出现 **已连接 · 桌面端 v1.0**。注册记录只说明主机已配置，点 **重新检测** 才会实际连接。
+4. 查看扩展 ID 是否为 `ibmcjdmkoiibgppmlaojiffhajnemknk`。点工具栏的 Peregrine Falcon 图标，确认显示 **已连接** 和桌面端版本号。注册记录只说明主机已配置，点 **重新检测** 才会实际连接。
 5. 打开 **接管设置**，按需要开启下面两个独立开关。首次安装默认均关闭。每个浏览器配置各授权一次，之后可关闭弹窗，重启浏览器仍生效。撤销授权、关闭开关或移除扩展后相应功能停止。
 
 | 使用方式 | 如何操作 | 需要的额外权限 |

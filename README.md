@@ -1,7 +1,7 @@
 <p align="center">
   <img src="assets/app.png" width="96" alt="Peregrine Falcon">
 </p>
-<h1 align="center">Peregrine Falcon 1.0</h1>
+<h1 align="center">Peregrine Falcon</h1>
 <p align="center">
   <strong>一款免安装的 Windows 下载器</strong><br>
   集中管理网页下载、磁力链接和 BT 种子。无需登录，文件直接保存到本地。

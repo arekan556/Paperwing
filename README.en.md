@@ -1,7 +1,7 @@
 <p align="center">
   <img src="assets/app.png" width="96" alt="Peregrine Falcon">
 </p>
-<h1 align="center">Peregrine Falcon 1.0</h1>
+<h1 align="center">Peregrine Falcon</h1>
 <p align="center">
   <strong>A portable download manager for Windows</strong><br>
   Manage web downloads, magnets and torrents in one place. Save files locally with no account.
