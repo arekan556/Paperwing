@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="color-scheme" content="light" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Peregrine Falcon</title>
+    <link rel="stylesheet" href="popup.css" />
+    <script type="module" src="popup.js"></script>
+  </head>
+  <body>
+    <header class="row">
+      <img src="icons/128.png" width="38" height="38" alt="" />
+      <div class="brand">
+        <strong>Peregrine Falcon</strong>
+        <small id="version"></small>
+      </div>
+      <button class="secondary" id="settings" aria-expanded="false" aria-controls="preferences">接管设置</button>
+    </header>
+    <section aria-label="桌面端连接" class="connection">
+      <div class="row">
+        <span id="connection" role="status">正在检测连接…</span>
+        <button class="plain" id="recheck" disabled>重新检测</button>
+      </div>
+      <div id="help" class="error" hidden></div>
+      <p id="last-skip" hidden></p>
+    </section>
+    <main>
+      <section id="manual" aria-label="发送下载链接" class="card">
+        <div id="editor">
+          <div class="row">
+            <label for="links">下载链接</label>
+            <button id="scan" class="plain" disabled>查找页面资源</button>
+          </div>
+          <textarea id="links" rows="4" placeholder="粘贴直链、BT 磁力、eD2k 或迅雷链接，每行一条" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+        </div>
+        <section id="picker" aria-label="页面资源" hidden>
+          <div class="row">
+            <strong id="resource-title">页面资源</strong>
+            <button id="rescan" class="plain">重新查找</button>
+            <button id="back" class="plain">返回链接</button>
+          </div>
+          <label class="visually-hidden" for="resource-search">搜索文件名、格式、协议、域名或分辨率</label>
+          <input id="resource-search" type="search" autocomplete="off" spellcheck="false" placeholder="搜索文件名、协议、域名或分辨率" />
+          <div id="kinds" role="group" aria-label="按类型筛选">
+            <button id="kind-all" aria-pressed="true">全部</button>
+            <button id="kind-video" aria-pressed="false">视频</button>
+            <button id="kind-audio" aria-pressed="false">音频</button>
+            <button id="kind-subtitle" aria-pressed="false">字幕</button>
+            <button id="kind-file" aria-pressed="false">文件</button>
+          </div>
+          <div class="row" id="pick-actions">
+            <small id="visible-count"></small>
+            <button class="plain" id="playing" hidden>勾选播放项</button>
+            <button class="plain" id="select-visible">全选可见</button>
+            <button class="plain" id="invert">反选</button>
+          </div>
+          <ul id="results" aria-label="可选的公开下载资源"></ul>
+          <p id="no-results" hidden>没有匹配的资源，请调整筛选条件。</p>
+        </section>
+        <div id="status" role="status" aria-live="polite">仅发送链接，下载前在桌面端确认。</div>
+        <div class="row footer">
+          <button class="secondary" id="clear">清空</button>
+          <button class="secondary" id="review" hidden>加入并编辑</button>
+          <button id="send" aria-keyshortcuts="Control+Enter" title="Ctrl + Enter">发送到桌面端</button>
+        </div>
+      </section>
+      <section id="preferences" aria-label="接管设置" class="card" hidden>
+        <div class="row">
+          <label for="automatic">自动接管下载</label>
+          <input type="checkbox" role="switch" id="automatic" aria-describedby="explain" disabled />
+        </div>
+        <p id="explain">授权一次，之后点击符合规则的公开 HTTPS 直链即可唤起。入队后才取消浏览器下载。腾讯软件中心请选择「直接下载」。</p>
+        <button class="plain" id="revoke" hidden>撤销下载权限</button>
+        <div class="row picker-option">
+          <label for="overlay">网页资源悬浮栏</label>
+          <input type="checkbox" role="switch" id="overlay" aria-describedby="overlay-hint" disabled />
+        </div>
+        <p id="overlay-hint">在普通网页右侧显示资源。需要网站访问权限，只在本机筛选，勾选后才发送。</p>
+        <div id="overlay-status" role="status" aria-live="polite"></div>
+        <form id="rules" novalidate>
+          <label for="extensions">接管的文件后缀</label>
+          <input id="extensions" type="text" maxlength="4096" required placeholder="zip, 7z, tar.gz" spellcheck="false" autocomplete="off" />
+          <label for="excluded">例外域名 <small>包含子域名</small></label>
+          <input id="excluded" type="text" maxlength="4096" placeholder="example.com, cdn.example.net" spellcheck="false" autocomplete="off" />
+          <div class="row">
+            <label for="minimum">最小文件大小 <small>MiB</small></label>
+            <input id="minimum" type="number" min="0" max="1048576" step="1" required aria-describedby="size-hint" />
+          </div>
+          <small id="size-hint">0 包含小文件和大小未知的文件。带查询参数、登录信息或浏览器风险提示的下载由浏览器处理。</small>
+          <div id="feedback" role="status" aria-live="polite"></div>
+          <div class="row footer">
+            <button id="reset" type="button" class="secondary">恢复默认</button>
+            <button id="save" type="submit" disabled>保存规则</button>
+          </div>
+        </form>
+      </section>
+    </main>
+  </body>
+</html>

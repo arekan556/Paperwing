@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="180" viewBox="0 0 300 180">
+  <defs>
+    <linearGradient id="edge" x1="0" y1="0" x2=".36" y2="1">
+      <stop stop-color="#489CFF"/>
+      <stop offset=".4" stop-color="#4481FF"/>
+      <stop offset=".65" stop-color="#2061E7"/>
+      <stop offset="1" stop-color="#2149DB"/>
+    </linearGradient>
+    <linearGradient id="face" x1=".25" y1="0" x2=".66" y2=".98">
+      <stop stop-color="#6AE1FF"/>
+      <stop offset=".3" stop-color="#3FB3FF"/>
+      <stop offset=".64" stop-color="#1A82FF"/>
+      <stop offset="1" stop-color="#2854F7"/>
+    </linearGradient>
+    <linearGradient id="glaze" x1=".28" y1="0" x2=".63" y2=".98">
+      <stop stop-color="#F0FFFF"/>
+      <stop offset=".31" stop-color="#95F6FF"/>
+      <stop offset=".69" stop-color="#65AFFF" stop-opacity=".65"/>
+      <stop offset="1" stop-color="#81A8FF" stop-opacity=".66"/>
+    </linearGradient>
+    <linearGradient id="glint" x1=".25" y1=".06" x2=".58" y2=".8">
+      <stop stop-color="#FFFFFF" stop-opacity=".5"/>
+      <stop offset=".63" stop-color="#D7FFFF" stop-opacity=".11"/>
+      <stop offset="1" stop-color="#BDFFFF" stop-opacity=".22"/>
+    </linearGradient>
+    <radialGradient id="shine" cx=".32" cy="0" r=".5">
+      <stop stop-color="white" stop-opacity=".77"/>
+      <stop offset="1" stop-color="#94EDFF" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <path d="M131 33Q131 22 142 22H161Q172 22 172 33V62H184C190 62 194 72 189 77L158 108Q151 115 144 108L112 76C107 71 107 62 114 62H131Z" fill="url(#edge)"/>
+  <path d="M128.5 30Q128.5 20 138.5 20H158.5Q168.5 20 168.5 30V60H181.5C188.5 60 191 67.5 186 72.5L155.5 103Q148.5 110 141.5 103L111 72.5C106 67.5 108.5 60 115.5 60H128.5Z" fill="url(#face)" stroke="url(#glaze)" stroke-width="1.4"/>
+  <path d="M129.5 30Q129.5 21 138.5 21H158.5Q167.5 21 167.5 30V43Q145 66 118 78L111.5 72C107.5 68 108.5 61 115.5 61H129.5Z" fill="url(#glint)"/>
+  <path d="M129.5 30Q129.5 21 138.5 21H158.5Q167.5 21 167.5 30V49H129.5Z" fill="url(#shine)"/>
+  <path d="M131 46V30Q131 22.5 138.5 22.5H157" stroke="#F4FFFF" stroke-opacity=".65" stroke-width="1.5" stroke-linecap="round" fill="none"/>
+</svg>

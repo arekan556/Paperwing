@@ -1,0 +1,74 @@
+[package]
+name = "peregrine-falcon"
+version = "1.0.0"
+default-run = "peregrine-falcon"
+description = "Peregrine Falcon desktop download manager"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[features]
+# Opt-in local measurements for the Windows animation regression test.
+frame-trace = []
+release-tools = []
+
+[[bin]]
+name = "pf-release"
+path = "src/bin/pf-release.rs"
+required-features = ["release-tools"]
+
+[dependencies]
+ring = "0.17.14"
+semver = { version = "1", features = ["serde"] }
+flate2 = "1"
+anyhow = "1"
+base64 = "0.22"
+chrono = "0.4"
+dirs = "6"
+encoding_rs = "0.8"
+gpui = "0.2.2"
+gpui-component = "0.5.1"
+open = "5"
+percent-encoding = "2"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots", "system-proxy"] }
+rfd = "0.15"
+rusqlite = { version = "0.31", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+librqbit = { path = "vendor/rqbit/crates/librqbit", version = "=9.1.0", default-features = false, features = ["rust-tls", "disable-upload"] }
+md4 = "0.10.2"
+bytes = "1"
+thiserror = "2"
+futures-util = "0.3"
+sha2 = "0.10"
+httpdate = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["full"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["test-util"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6.2"
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_Registry", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_Power", "Win32_System_Threading", "Win32_Storage_FileSystem", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole"] }
+
+[profile.dev]
+debug = 0
+
+# Use the assembly objects distributed with aws-lc on MSVC build hosts.
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+aws-lc-sys = { version = "0.48", features = ["prebuilt-nasm"] }
+
+
+# Window-local Gaussian composition on the Direct3D renderer.
+[patch.crates-io]
+gpui = { path = "vendor/gpui" }
+# Same Windows uTP transport as the MDM build. See vendor/rqbit/PEREGRINE.md.
+librqbit-utp = { path = "vendor/librqbit-utp" }

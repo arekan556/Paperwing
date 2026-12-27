@@ -1,0 +1,15 @@
+/target/
+/dist/
+*.pdb
+*.log
+__pycache__/
+*.pyc
+*.part
+*.part.map
+**/history.db*
+**/profile.lock
+*.dpapi
+*.pfi
+*.pfd
+*.pff
+.pf-update-*/

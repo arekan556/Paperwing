@@ -1,0 +1,6 @@
+# Preserve signing material and the exact binary assets across Windows checkouts.
+*.bin binary
+*.wav binary
+*.ico binary
+*.png binary
+THIRD-PARTY-NOTICES.txt -text whitespace=cr-at-eol
