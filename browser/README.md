@@ -1,6 +1,6 @@
 # Peregrine Falcon 1.0 浏览器扩展
 
-适用于 Windows 上的 Chromium 版 Microsoft Edge 和 Chrome 106 及以上版本。扩展通过 Native Messaging 与本机的 Peregrine Falcon 通信。桌面程序不会静默安装扩展，也不需要本地 HTTP 服务。
+适用于 Windows 上的 Chromium 版 Microsoft Edge 和 Chrome 106 及以上版本。扩展把你选中的链接发送给本机的 Peregrine Falcon，首次使用需要手动连接。
 
 ## 首次连接
 
@@ -96,12 +96,3 @@
 - **点击后仍由浏览器下载**　先看扩展是否显示 **自动接管已开启** 和最近 5 分钟内的 **上次未接管** 原因，再核对最终地址、后缀、文件大小和例外域名。需要登录、一次性令牌或浏览器会话的站点建议加入例外。
 - **网页右侧没有入口**　确认单独授予了网站访问和 `webRequest` 权限，检查例外域名，刷新普通网页后重试。若页面没有支持的公开直链，可继续使用网站本身的下载功能。
 - **停用或迁移**　先在每个浏览器配置中关闭两项开关，移除扩展，并在桌面端点 **移除注册**。Edge 可能沿用 Chrome 注册，只移除 Edge 注册无法保证停止接管。移动程序后从新位置重新注册并加载扩展。
-
-也可以在便携包目录用 PowerShell 管理注册。以下命令按需执行其中一条。可将 `Edge` 换成 `Chrome` 或 `Both`，加 `-WhatIf` 可预览操作。
-
-- 注册 Edge 时运行 `.\browser\register.ps1 -Browser Edge`。
-- 移除 Edge 注册时运行 `.\browser\unregister.ps1 -Browser Edge`。
-
-主机清单位于 `%LOCALAPPDATA%\PeregrineFalcon\NativeMessaging`，注册信息写入当前用户对应浏览器的 `NativeMessagingHosts` 注册表项。注册脚本不会加载扩展。
-
-源码验证建议在项目根目录使用 Node.js 22 或更高版本执行 `node --test`。模拟测试不代替真实浏览器授权、下载及重启验证。
