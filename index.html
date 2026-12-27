@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>Peregrine Falcon · Windows 下载器</title>
+  <meta name="description" content="Peregrine Falcon 1.0 正式版，轻量的 Windows 原生下载器。支持多线程下载、断点续传、BT、磁力、eD2k 和 HLS 点播，内附 Chrome 与 Edge 扩展。">
+  <link rel="icon" href="art/app.png" type="image/png">
+  <link rel="preload" as="image" href="art/flight.png" fetchpriority="high">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="demo.css">
+  <script defer src="flight.js"></script>
+  <link rel="stylesheet" href="intake.css">
+  <link rel="stylesheet" href="detail.css">
+  <script defer src="intake.js"></script>
+  <script defer src="detail.js"></script>
+  <script defer src="glyphs.js"></script>
+  <script defer src="demo.js"></script>
+  <script defer src="feature.js"></script>
+  <script defer src="page.js"></script>
+</head>
+<body>
+<svg width="0" height="0" class="sprites" aria-hidden="true">
+  <defs id="symbols"></defs>
+  <symbol id="windows" viewBox="0 0 24 24"><path d="M1 1h10.2v10.2H1zm11.8 0H23v10.2H12.8zM1 12.8h10.2V23H1zm11.8 0H23V23H12.8z" fill="currentColor"/></symbol>
+  <symbol id="play-circle" viewBox="0 0 24 24"><circle fill="none" stroke="currentColor" stroke-width="1.8" cx="12" cy="12" r="9.4"/><path fill="currentColor" d="M10 8.65q0-.85.78-.4l5.24 3.27q.79.48 0 .96l-5.24 3.27q-.78.45-.78-.4Z"/></symbol>
+  <symbol id="speedmark" viewBox="0 0 33 16"><path d="M0 15 9 1h5L5 15Z" opacity=".35"/><path d="M9 15 18 1h5l-9 14Z" opacity=".66"/><path d="M18 15 27 1h6l-9 14Z"/></symbol>
+  <symbol id="refresh" viewBox="0 0 24 24"><path d="M4 10a8.2 8.2 0 1 1 1.2 7M4 4v6h6" stroke-width="1.85" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/></symbol>
+</svg>
+<header id="header">
+  <div class="bar">
+    <a class="logo" href="#top" aria-label="Peregrine Falcon 首页"><img src="art/app.png" alt="" width="38" height="38">Peregrine Falcon</a>
+    <nav id="links" aria-label="主导航">
+      <a href="#top" aria-current="location">产品概览</a>
+      <a href="#demo">交互演示</a>
+      <a href="#features">功能亮点</a>
+      <a href="#faq">常见问题</a>
+    </nav>
+    <div class="bar-right">
+      <a class="repo-link" href="https://github.com/arekan556/Peregrine-Falcon" target="_blank" rel="noopener noreferrer" aria-label="在 GitHub 查看 Peregrine Falcon 源码" title="GitHub 源码">
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true"><path d="M12 .3a12 12 0 0 0-3.79 23.39c.6.11.82-.26.82-.58v-2.24c-3.34.73-4.04-1.42-4.04-1.42-.55-1.4-1.33-1.77-1.33-1.77-1.09-.75.09-.74.09-.74 1.2.09 1.84 1.25 1.84 1.25 1.07 1.83 2.8 1.3 3.48 1 .1-.77.42-1.3.76-1.6-2.66-.31-5.46-1.34-5.46-5.94 0-1.31.47-2.38 1.24-3.22-.13-.3-.54-1.53.11-3.18 0 0 1.01-.32 3.3 1.23a11.57 11.57 0 0 1 6 0c2.29-1.55 3.3-1.23 3.3-1.23.65 1.65.24 2.88.12 3.18.76.84 1.23 1.91 1.23 3.22 0 4.62-2.8 5.63-5.48 5.93.43.37.82 1.1.82 2.22v3.3c0 .32.22.69.82.58A12 12 0 0 0 12 .3Z"/></svg>
+      </a>
+      <a class="btn small" href="https://github.com/arekan556/Peregrine-Falcon/releases/download/v1.0.0/Peregrine-Falcon-1.0-windows-x64.zip" download><svg class="icon"><use href="#i-download"/></svg>立即下载</a>
+      <button class="menu" aria-expanded="false" aria-controls="links" aria-label="展开导航"><i></i><i></i></button>
+    </div>
+  </div>
+</header>
+<main>
+  <div class="air" id="top">
+    <div class="cloudbank" aria-hidden="true"></div>
+    <section class="intro" aria-labelledby="headline">
+      <div class="sky" aria-hidden="true">
+        <div class="flight">
+          <img class="sculpture" src="art/flight.png" alt="" fetchpriority="high" width="1859" height="846">
+          <canvas class="wingbeat"></canvas>
+        </div>
+      </div>
+      <button type="button" class="flight-toggle" hidden aria-label="暂停飞行动画">
+        <svg class="icon" aria-hidden="true"><use href="#i-pause"/></svg>
+      </button>
+      <div class="intro-wrap">
+        <div class="copy">
+          <div class="eyebrow"><svg aria-hidden="true"><use href="#speedmark"/></svg>WINDOWS DOWNLOAD MANAGER</div>
+          <h1 id="headline">Peregrine Falcon</h1>
+          <p class="lead">轻快、纯粹的 Windows 原生下载工具。<br>复制链接，按需勾选。支持直链、磁力和 eD2k。</p>
+          <div class="actions">
+            <a class="btn primary" href="https://github.com/arekan556/Peregrine-Falcon/releases/download/v1.0.0/Peregrine-Falcon-1.0-windows-x64.zip" download><svg class="icon"><use href="#windows"/></svg>下载 Windows 版</a>
+            <a class="btn secondary" href="#demo" id="try"><svg class="icon"><use href="#play-circle"/></svg>体验演示</a>
+          </div>
+          <div class="meta"><span>v1.0.0 正式版</span><b>·</b><span>Windows x64</span><b>·</b><span>15.4 MiB</span><b>·</b><span>解压即用</span></div>
+        </div>
+      </div>
+    </section>
+    <section id="demo" class="demo" aria-label="Peregrine Falcon 交互演示">
+      <div class="shell">
+        <div id="app" class="app">
+          <div class="titlebar">
+            <div class="appmark"><img src="art/app.png" alt="" width="29" height="29">Peregrine Falcon</div>
+            <label class="search"><svg class="icon"><use href="#i-search"/></svg><input id="search" type="search" placeholder="搜索任务" aria-label="搜索演示任务" autocomplete="off"><kbd>Ctrl F</kbd></label>
+            <button class="settings circle" aria-label="演示设置" title="演示设置" data-act="settings"><svg class="icon"><use href="#i-settings"/></svg></button>
+            <div class="win-controls">
+              <button aria-label="最小化演示" title="最小化" data-act="min"><svg class="icon"><use href="#i-minimize"/></svg></button>
+              <button aria-label="放大演示" title="放大" data-act="max"><svg class="icon"><use href="#i-maximize"/></svg></button>
+              <button aria-label="关闭演示" title="关闭" data-act="close"><svg class="icon"><use href="#i-close"/></svg></button>
+            </div>
+          </div>
+          <div class="workspace">
+            <aside class="side">
+              <button data-act="new" class="new"><svg class="icon"><use href="#i-plus"/></svg>新建下载</button>
+              <div id="filters"></div>
+              <div class="cats"><div>文件分类</div><div id="types"></div></div>
+            </aside>
+            <section class="pane" aria-label="演示任务">
+              <div class="tools">
+                <input type="checkbox" id="selectPage" aria-label="全选当前列表"><h2 id="listName">全部任务</h2><span id="num" class="num">5</span>
+                <button class="mini" id="batch" data-act="batch"></button>
+                <button class="mini" id="sort" data-act="sort" title="切换排序方式"></button>
+                <button class="mini density" data-act="compact" title="切换列表密度" aria-label="切换列表密度"><svg class="icon"><use href="#i-list"/></svg></button>
+              </div>
+              <div class="rows" id="rows"></div>
+              <div class="statusbar">
+                <div><svg class="icon down"><use href="#i-arrow-down"/></svg><strong id="net">0 MB/s</strong></div>
+                <div><svg class="icon up"><use href="#i-arrow-up"/></svg>0 B/s</div>
+                <svg aria-hidden="true" id="spark" viewBox="0 0 108 26"></svg>
+                <span class="demo-note">模拟传输</span>
+                <button data-act="limit" id="limit"></button>
+              </div>
+            </section>
+          </div>
+          <span id="notice" hidden role="status"></span>
+          <div id="overlay" hidden></div>
+        </div>
+        <button id="reopen" hidden><img src="art/app.png" width="32" height="32" alt="">重新打开演示</button>
+      </div>
+      <div class="caption"><span>点「新建下载」试试多选。任务数据为模拟。</span><button id="reset"><svg class="icon"><use href="#refresh"/></svg>重新演示</button></div>
+    </section>
+  </div>
+  <section class="section features" id="features">
+    <div class="feature-text">
+      <div class="eyebrow"><svg><use href="#speedmark"/></svg>功能亮点</div>
+      <h2>大文件，也能轻松下。</h2>
+      <div class="choices">
+        <div class="choice active"><button aria-expanded="true" aria-controls="feature0"><svg class="icon"><use href="#i-speed"/></svg>动态分块加速</button><div><p>下载支持分段的大文件时，多条连接同时工作。遇到慢分段，先完成的连接可以接手剩下的部分。</p></div></div>
+        <div class="choice"><button aria-expanded="false" aria-controls="feature1"><svg class="icon"><use href="#i-link"/></svg>换个链接，接着下</button><div><p>直链失效时，在任务详情里更换地址。Peregrine Falcon 会核对文件，确认能安全续传后保留原进度。</p></div></div>
+        <div class="choice"><button aria-expanded="false" aria-controls="feature2"><svg class="icon"><use href="#i-folder"/></svg>磁力和种子，按需选文件</button><div><p>粘贴磁力链接或拖入本地种子，勾选想保留的文件。开始前就能看到选了几项、共多大。</p></div></div>
+        <div class="choice"><button aria-expanded="false" aria-controls="feature3"><svg class="icon"><use href="#i-clock"/></svg>按站点和时段限速</button><div><p>给常用站点单独设上限，工作时段再限制总速度。试着切换时间，看看同一条直链能分到多少带宽。</p></div></div>
+      </div>
+    </div>
+    <div class="visual">
+      <div class="sample" id="feature0">
+        <div class="sample-file"><img src="art/video.svg" alt="">云海之上 · 4K.mp4</div>
+        <div class="graphlabels"><span>分段进度</span><strong id="phase">6 个分段</strong></div>
+        <div class="segments"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        <svg id="curve" viewBox="0 0 420 98" preserveAspectRatio="none" aria-hidden="true"></svg>
+        <div class="graphlabels"><span>模拟速度</span><strong id="speed"></strong></div>
+      </div>
+      <div class="sample" id="feature1" hidden>
+        <div class="sample-file"><img src="art/archive.svg" alt="">山野摄影集.zip</div>
+        <div class="graphlabels"><span id="sourceState">原链接已失效</span><strong id="rate">68%</strong></div>
+        <div class="segments"><i id="continuing"></i></div>
+        <button class="btn primary" id="resume">模拟更换链接</button>
+      </div>
+      <div class="sample" id="feature2" hidden>
+        <div class="sample-file"><svg class="icon"><use href="#i-torrent"/></svg>飞越冰岛.torrent</div>
+        <label><input type="checkbox" value="820" checked> 正片.mp4 <span>820 MB</span></label>
+        <label><input type="checkbox" value="180"> 拍摄花絮.mp4 <span>180 MB</span></label>
+        <label><input type="checkbox" value="24" checked> 摄影手记.pdf <span>24 MB</span></label>
+        <div class="graphlabels"><span id="btCount">已选 2 / 3 项</span><strong id="amount">844 MB</strong></div>
+      </div>
+      <div class="sample" id="feature3" hidden>
+        <div class="sample-file"><svg class="icon"><use href="#i-clock"/></svg>分时限速演示</div>
+        <div class="time-switch" role="group" aria-label="切换演示时间">
+          <button aria-pressed="true" data-night="0">白天 10:00</button>
+          <button aria-pressed="false" data-night="1">夜间 22:00</button>
+        </div>
+        <div class="graphlabels"><span>站点上限</span><strong id="siteCap">8 MB/s</strong></div>
+        <input type="range" id="siteRange" aria-label="站点下载上限（MB/s）" value="8" min="1" max="16">
+        <div class="graphlabels"><span>当前时段上限</span><span id="timeCap">2 MB/s</span></div>
+        <div class="segments"><i id="capBar"></i></div>
+        <div class="graphlabels"><span>单任务速度上限</span><strong id="effectiveCap" aria-live="polite">2 MB/s</strong></div>
+      </div>
+    </div>
+  </section>
+  <section class="section faq" id="faq">
+    <div>
+      <div class="eyebrow"><svg><use href="#speedmark"/></svg>使用指南</div>
+      <h2>常见问题</h2>
+    </div>
+    <div class="questions">
+      <details open><summary>第一次用，怎么开始下载？</summary><p>在 Windows x64 电脑上完整解压 ZIP，保留 <strong>browser</strong> 文件夹，双击 <strong>Peregrine Falcon.exe</strong>。复制文件直链，Peregrine Falcon 会弹出「新建下载」。勾选链接、确认目录，再点「立即下载」。也可以按 <kbd>Ctrl</kbd> + <kbd>N</kbd> 手动添加，每行一个链接。</p></details>
+      <details><summary>如何检查更新？</summary><p>打开「设置」中的「软件更新」，选择在线检查或加载本地更新清单。Peregrine Falcon 默认手动更新。也可以在有可用在线清单时选择仅检查、自动下载或空闲安装。</p></details>
+      <details><summary>支持哪些链接和文件？</summary><p>支持 HTTP 和 HTTPS 直链、BT v1 和兼容 v1 的混合种子、相应的磁力链接、标准 eD2k 文件链接，以及指向这些资源的迅雷链接。未加密的 HLS 点播直链也能下载，主清单提供多种清晰度时可先解析再选择。直播和加密媒体暂不支持。</p></details>
+      <details><summary>复制链接会自动开始下载吗？</summary><p>Peregrine Falcon 运行时，默认只在本机识别新复制的下载链接，等你确认后才添加任务。多条链接可以一起勾选，重复链接会合并。普通网页和含常见敏感参数的地址会跳过。可在「系统与通知」里关闭「复制链接时唤起下载窗口」。</p></details>
+      <details><summary>怎么让 Chrome 或 Edge 接管下载？</summary><p>在 Peregrine Falcon 的「浏览器扩展」设置里注册连接，再打开浏览器扩展管理页，启用开发者模式，加载解压目录中的 <code>browser/extension</code>。确认已连接后，可以右键发送链接，也可以分别授权「自动接管下载」和「网页资源悬浮栏」。</p><p>自动接管适用于符合规则的公开 HTTPS 直链。等待确认时，浏览器继续下载，取消或超时会保留浏览器任务。扩展不会转发 Cookie 或登录请求头。</p><p class="digest"><a href="https://github.com/arekan556/Peregrine-Falcon/releases/download/v1.0.0/Peregrine-Falcon-Extension-1.0.zip" download>下载浏览器扩展 1.0</a></p></details>
+      <details><summary>关闭窗口后还能继续下载吗？</summary><p>可以。首次关闭时默认选中「收至系统托盘」，确认后下载继续。选择「退出程序」则停止本次运行。Peregrine Falcon 会记住选择，以后可在「下载设置」里更改。最小化时，窗口保留在任务栏。</p></details>
+      <details><summary>怎样核对下载文件是否完整？</summary><p>在已完成的单文件任务中点「校验文件」，粘贴发布者提供的 SHA-256 摘要或校验清单对应行即可比对。本站提供的 Windows x64 压缩包可用下方的摘要核对。</p><p class="digest"><code>99d57e485869b90ff442e087ba4b7214c6f63b270d10ed9da1315749f6a24149</code><a href="https://github.com/arekan556/Peregrine-Falcon/releases/download/v1.0.0/SHA256SUMS" download>下载 SHA-256 校验清单</a></p></details>
+      <details><summary>清空回收站会删除已下载的文件吗？</summary><p>清空回收站只会永久删除记录，已完成的文件仍在所选目录里。移除未完成的任务可能丢失部分数据。历史、下载队列和设置默认保存在本机的 <code>%LOCALAPPDATA%\PeregrineFalcon</code>。</p></details>
+    </div>
+  </section>
+  <footer>
+    <div class="section foot">
+      <a class="logo" href="#top"><img src="art/app.png" alt="" width="38" height="38">Peregrine Falcon</a>
+      <span>Rust + GPUI&nbsp; · &nbsp;<a href="https://github.com/arekan556/Peregrine-Falcon" target="_blank" rel="noopener noreferrer">GitHub</a></span>
+      <a class="btn primary" href="https://github.com/arekan556/Peregrine-Falcon/releases/download/v1.0.0/Peregrine-Falcon-1.0-windows-x64.zip" download><svg class="icon"><use href="#windows"/></svg>下载 Windows 版</a>
+    </div>
+  </footer>
+</main>
+</body>
+</html>
