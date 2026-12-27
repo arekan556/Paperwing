@@ -9,6 +9,7 @@
 <p align="center">
   <a href="https://github.com/arekan556/Peregrine-Falcon/releases/latest/download/Peregrine-Falcon-1.0-windows-x64.zip"><strong>下载 Windows x64 版</strong></a>　·　
   <a href="https://github.com/arekan556/Peregrine-Falcon/releases/latest/download/Peregrine-Falcon-Extension-1.0.zip">Edge / Chrome 扩展</a>　·　
+  <a href="https://arekan556.github.io/Peregrine-Falcon/">官方网站</a>　·　
   <a href="https://github.com/arekan556/Peregrine-Falcon/releases/latest">发布说明</a>
 </p>
 <p align="center"><strong>简体中文</strong> · <a href="README.en.md">English</a></p>
