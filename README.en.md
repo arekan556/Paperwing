@@ -7,8 +7,8 @@
   Manage web downloads, magnets and torrents in one place. Save files locally with no account.
 </p>
 <p align="center">
-  <a href="https://github.com/arekan556/Peregrine-Falcon/releases/latest/download/Peregrine-Falcon-1.0-windows-x64.zip"><strong>Download for Windows x64</strong></a>　·　
-  <a href="https://github.com/arekan556/Peregrine-Falcon/releases/latest/download/Peregrine-Falcon-Extension-1.0.zip">Edge / Chrome extension</a>　·　
+  <a href="https://github.com/arekan556/Peregrine-Falcon/releases/latest"><strong>Download for Windows x64 (latest release)</strong></a>　·　
+  <a href="https://github.com/arekan556/Peregrine-Falcon/releases/latest">Edge / Chrome extension (Assets)</a>　·　
   <a href="https://arekan556.github.io/Peregrine-Falcon/">Official website</a>　·　
   <a href="https://github.com/arekan556/Peregrine-Falcon/releases/latest">Release notes</a>
 </p>
@@ -52,7 +52,7 @@
 
 The desktop ZIP includes the optional Edge and Chrome extension. Right-click a link to send it, choose several files from the resource panel on the right side of a page, or let eligible public HTTPS downloads open a confirmation window automatically.
 
-1. Extract the entire [Windows ZIP](https://github.com/arekan556/Peregrine-Falcon/releases/latest/download/Peregrine-Falcon-1.0-windows-x64.zip) and open **Peregrine Falcon.exe**. That's all you need for the desktop app. Its interface is in Simplified Chinese.
+1. In [the latest release](https://github.com/arekan556/Peregrine-Falcon/releases/latest), choose `Peregrine-Falcon-<version>-windows-x64.zip` from Assets (the separate extension uses `Peregrine-Falcon-Extension-<extension-version>.zip`). Extract the entire downloaded Windows ZIP and open **Peregrine Falcon.exe**. That's all you need for the desktop app. Its interface is in Simplified Chinese.
 2. Open **设置 → 浏览器扩展** (Settings → Browser extension). Find your browser, click **注册连接** (Register connection), then **打开扩展目录** (Open extension folder).
 3. Open the browser's extensions page, enable Developer mode, click **Load unpacked** and select the extension folder you just opened.
 

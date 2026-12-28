@@ -107,6 +107,14 @@ $assets = "https://github.com/$repository/releases/latest/download"
 
 **兼容旧客户端。** 新客户端可以读取没有 `full_url` 的老清单。早期严格拒绝未知字段的客户端可能拒绝新清单。若仍需支持这些客户端，可先使用省略两个 URL 参数的过渡版本，保留旧地址和同目录完整包，让用户升级到支持新字段的版本。新旧更新源需要并存时可分目录维护。新增程序文件也要同步检查 `src/update/image.rs` 的安装文件白名单、打包脚本和旧版解包逻辑，避免旧客户端拒绝新镜像。
 
+## 官网与手动下载入口
+
+中英文 README 使用仓库的 `/releases/latest` 发行页，不将版本号固定在 `/releases/latest/download/<文件名>` 中。发行页 Assets 提供本次真实的桌面 ZIP、独立扩展 ZIP 及 `SHA256SUMS`，其中扩展版本不必与桌面版本相同。
+
+GitHub Pages 官网页面从该仓库的公开 `/releases/latest` API 获取最新稳定发行记录，从同一次响应中解析实际 ZIP、校验清单和校验摘要（如果 GitHub 提供）；未获取或资源不明确时使用发行页作为回退，不显示旧版本的大小或摘要作为最新值。发布新版无需改动官网下载按钮上的文件名；发布前确认两个 ZIP 和校验清单均已上传，并使用无登录浏览器实际点击官网与中英文 README 检查。官网演示中的旧版示例与真实下载入口分开。在 `gh-pages` 的源码目录执行 `node --test tests/release-links.test.cjs`，覆盖版本变化、资源不完整、来源不符和 API 失败回退。
+
+这只是手动分发入口，**不修改**已签名的 `manifest.json`、`pf-<SHA256>.pff` / `.pfd` 文件名、签名或客户端更新地址。请继续使用上面的离线打包和签名流程；不要将便携 ZIP 作为更新器完整包。若将来变更已签名的 URL，必须由原发布密钥重新签发，而不是编辑现有清单。
+
 ## 浏览器扩展与桌面更新分开管理
 
 **手动加载**时，使用桌面包中的 `browser/extension`，或将扩展 ZIP 解压到固定目录。在桌面端为 Chrome 或 Edge 启用本机消息连接，然后在 `chrome://extensions/` 或 `edge://extensions/` 中开启开发者模式，选择包含扩展 `manifest.json` 的目录。当前解压版 ID 为 `ibmcjdmkoiibgppmlaojiffhajnemknk`。独立扩展目录需要手动替换文件并重新加载，桌面包内的扩展文件随桌面更新替换后也要到浏览器重新加载。安装和移除步骤见[浏览器说明](../browser/README.md)。
