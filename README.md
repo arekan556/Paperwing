@@ -7,8 +7,8 @@
   集中管理网页下载、磁力链接和 BT 种子。无需登录，文件直接保存到本地。
 </p>
 <p align="center">
-  <a href="https://github.com/arekan556/Peregrine-Falcon/releases/latest/download/Peregrine-Falcon-1.0-windows-x64.zip"><strong>下载 Windows x64 版</strong></a>　·　
-  <a href="https://github.com/arekan556/Peregrine-Falcon/releases/latest/download/Peregrine-Falcon-Extension-1.0.zip">Edge / Chrome 扩展</a>　·　
+  <a href="https://github.com/arekan556/Peregrine-Falcon/releases/latest"><strong>下载 Windows x64 版（最新发行页）</strong></a>　·　
+  <a href="https://github.com/arekan556/Peregrine-Falcon/releases/latest">Edge / Chrome 扩展（Assets）</a>　·　
   <a href="https://arekan556.github.io/Peregrine-Falcon/">官方网站</a>　·　
   <a href="https://github.com/arekan556/Peregrine-Falcon/releases/latest">发布说明</a>
 </p>
@@ -52,7 +52,7 @@
 
 桌面压缩包已包含 Edge 和 Chrome 扩展。你可以右键发送单个链接，或打开网页右侧的资源栏，在一页里挑选多个文件。也可以单独开启自动接管，让符合规则的公开 HTTPS 下载直接弹出确认窗口。
 
-1. 完整解压 [Windows 版](https://github.com/arekan556/Peregrine-Falcon/releases/latest/download/Peregrine-Falcon-1.0-windows-x64.zip)，双击 **Peregrine Falcon.exe**。如果只用桌面端，现在就可以开始下载。
+1. 在 [最新发行页](https://github.com/arekan556/Peregrine-Falcon/releases/latest) 的 Assets 中选择 `Peregrine-Falcon-<版本>-windows-x64.zip`（扩展独立包为 `Peregrine-Falcon-Extension-<扩展版本>.zip`）。完整解压下载的 Windows ZIP，双击 **Peregrine Falcon.exe**。如果只用桌面端，现在就可以开始下载。
 2. 在 **设置 → 浏览器扩展** 中，找到对应的浏览器，点 **注册连接**，再点 **打开扩展目录**。
 3. 在浏览器的扩展管理页打开开发人员模式，选择 **加载已解压的扩展**，选中刚打开的扩展文件夹。
 
