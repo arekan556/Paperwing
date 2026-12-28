@@ -154,7 +154,7 @@
     clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>n.hidden=true,2200);
   }
   function sourceOf(t) {
-    if(t.name===initial[4][0])return document.querySelector('.actions a[download]').href.startsWith('file:')?'downloads/1.0.0/'+t.name:document.querySelector('.actions a[download]').href;
+    if(t.name===initial[4][0])return 'https://github.com/arekan556/Peregrine-Falcon/releases/download/v1.0.0/Peregrine-Falcon-1.0-windows-x64.zip';
     if(t.protocol==='BitTorrent')return 'magnet:?xt=urn:btih:0000000000000000000000000000000000000000&dn='+encodeURIComponent(t.name);
     if(t.protocol==='eD2k')return 'ed2k://|file|'+encodeURIComponent(t.name)+'|'+Math.round(t.total*1048576)+'|00000000000000000000000000000000|/';
     return 'https://downloads.example.invalid/'+encodeURIComponent(t.name);
@@ -165,8 +165,8 @@
     updateDetails();
   }
   function verify(t){
-    const release=t.name===initial[4][0], digest=release?$('.digest code').textContent:'d7a8fbb307d7809469ca9abcb0082e4f8d5651e46d3cdb762d02d0bf37c9e592';
-    modal('校验文件','<p class="filetitle">'+t.name+'</p><p>'+(release?'以下为Peregrine Falcon 1.0.0 发布包的 SHA-256 摘要。':'这里使用示例摘要演示校验流程。')+'网页不会读取本地文件。</p>'+
+    const release=t.name===initial[4][0], digest=release?'99d57e485869b90ff442e087ba4b7214c6f63b270d10ed9da1315749f6a24149':'d7a8fbb307d7809469ca9abcb0082e4f8d5651e46d3cdb762d02d0bf37c9e592';
+    modal('校验文件','<p class="filetitle">'+t.name+'</p><p>'+(release?'以下为演示记录对应的 Peregrine Falcon 1.0.0 发布包摘要，不代表最新版本。':'这里使用示例摘要演示校验流程。')+'网页不会读取本地文件。</p>'+
       '<code class="sumtext">'+digest+'</code><label for="expected">比对 SHA-256</label><input id="expected" placeholder="粘贴摘要或校验清单中的一行" autocomplete="off">'+
       '<div class="pair"><button id="example" class="mini">填入示例</button><span id="result" role="status"></span></div><button id="compare" class="confirm">比对</button>');
     const v=$('#expected'),r=$('#result');
