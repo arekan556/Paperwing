@@ -92,6 +92,7 @@ fn transition(prior: Option<Status>, current: Status) -> Option<Cue> {
     }
 }
 
+#[cfg(windows)]
 pub(crate) fn preview(cue: Cue) {
     play(cue);
 }

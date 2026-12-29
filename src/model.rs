@@ -208,6 +208,7 @@ impl Default for Settings {
 }
 
 impl Settings {
+    #[cfg(windows)]
     pub fn hides_on_close(&self) -> bool {
         self.close_choice_made && self.close_to_tray
     }

@@ -15,16 +15,6 @@ pub fn same_executable(a: &std::path::Path, b: &std::path::Path) -> bool {
             && same_file::is_same_file(a, b).unwrap_or(false))
 }
 
-#[cfg(not(windows))]
-pub fn startup() -> Result<bool> {
-    anyhow::bail!("此系统暂不支持登录后启动")
-}
-
-#[cfg(not(windows))]
-pub fn set_startup(_: bool) -> Result<()> {
-    anyhow::bail!("此系统暂不支持登录后启动")
-}
-
 /// Windows associates execution requests with the issuing thread. Keep this
 /// guard on GPUI's UI thread for its entire lifetime, including destruction.
 pub struct Awake {

@@ -187,6 +187,7 @@ fn plain_url(text: &str) -> Result<Url> {
     Ok(url)
 }
 
+#[cfg(any(windows, test))]
 pub fn feed(text: &str) -> Result<Url> {
     let url = plain_url(text)?;
     ensure!(
@@ -196,10 +197,12 @@ pub fn feed(text: &str) -> Result<Url> {
     Ok(url)
 }
 
+#[cfg(any(windows, test))]
 impl Updates {
     pub fn policy(&self) -> Option<UpdateAction> {
         self.automatic.then_some(self.action)
     }
+    #[cfg(windows)]
     pub fn full_override(&self) -> &str {
         if self.full_url.is_empty() && self.source.is_empty() {
             option_env!("PEREGRINE_FULL_UPDATE_URL")

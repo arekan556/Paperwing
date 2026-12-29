@@ -16,6 +16,7 @@ mod session;
 mod site_rules;
 mod sound;
 mod storage;
+#[cfg(any(windows, test))]
 mod system;
 #[cfg(windows)]
 mod tray;

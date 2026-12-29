@@ -26,6 +26,27 @@ fn invalid_or_unavailable_feed_does_not_disable_transfers() -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(windows))]
+#[test]
+fn imported_windows_feed_is_inert_and_does_not_block_settings_changes() -> Result<()> {
+    let dir = tempdir()?;
+    drop(Store::open(dir.path())?);
+    let source = "https://example.org/manifest.json";
+    let data = serde_json::json!({"extra":{"updates":{"automatic":true,"source":source}}});
+    let conn = Connection::open(dir.path().join("history.db"))?;
+    conn.execute(
+        "INSERT OR REPLACE INTO gpui_settings(id, data) VALUES(1,?1)",
+        [data.to_string()],
+    )?;
+    drop(conn);
+    let store = Store::open(dir.path())?;
+    let updates = &store.settings().extra.updates;
+    assert_eq!(updates.source, source);
+    assert!(!updates.automatic);
+    store.settings().extra.validate()?;
+    Ok(())
+}
+
 fn sample(gid: &str, status: Status) -> Task {
     Task {
         gid: gid.into(),

@@ -41,7 +41,7 @@ impl Store {
         std::fs::create_dir_all(dir).context("无法创建用户数据目录")?;
         let mut db = Connection::open(dir.join("history.db")).context("无法打开下载记录")?;
         initialize(&mut db)?;
-        let settings: Settings = db
+        let mut settings: Settings = db
             .query_row("SELECT data FROM gpui_settings WHERE id=1", [], |row| {
                 row.get::<_, String>(0)
             })
@@ -52,10 +52,9 @@ impl Store {
             .unwrap_or_default();
         // An offline build can replace a build with a built-in feed. This
         // must not lock the user out of the entire download history.
+        let updates = &mut settings.extra.updates;
         #[cfg(windows)]
-        let settings = {
-            let mut settings = settings;
-            let updates = &mut settings.extra.updates;
+        {
             if !updates.full_url.is_empty()
                 && crate::update::validate_mirror(&updates.full_url).is_err()
             {
@@ -68,8 +67,13 @@ impl Store {
                 updates.automatic = false;
                 updates.source.clear();
             }
-            settings
-        };
+        }
+        #[cfg(not(windows))]
+        {
+            // A profile copied from Windows may still contain the Windows feed.
+            // Keep custom addresses for a return trip, but never arm the installer.
+            updates.automatic = false;
+        }
         validate(&settings)?;
         // Old profiles have no appearance table. A missing or unreadable
         // cosmetic preference must not prevent transfers from resuming.

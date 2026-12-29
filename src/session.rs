@@ -88,6 +88,7 @@ pub enum Request {
     Archive(Vec<String>),
     Restore(Vec<String>),
     Forget(Vec<String>),
+    #[cfg(any(windows, test))]
     Purge(Vec<String>),
 }
 
@@ -324,6 +325,7 @@ impl Journal {
                 self.delete_recycled(&ids, false);
                 return Ok(());
             }
+            #[cfg(any(windows, test))]
             Request::Purge(ids) => {
                 self.delete_recycled(&ids, true);
                 return Ok(());
