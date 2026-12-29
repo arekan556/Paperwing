@@ -13,6 +13,7 @@
 <p align="center">
   <a href="README.md">简体中文</a> · <strong>English</strong>　·　
   <a href="https://arekan556.github.io/Paperwing/">Website</a>　·　
+  <a href="https://arekan556.github.io/Paperwing/?lang=en#features">Features</a>　·　
   <a href="https://arekan556.github.io/Paperwing/assets/Paperwing-film.mp4">Watch the 36-second tour</a>
 </p>
 <p align="center">
@@ -22,6 +23,13 @@
 </p>
 
 ![Paperwing showing five sample downloads, with two running, one paused and two completed](docs/images/downloads.png)
+
+## Features
+
+- **Review a batch in one window.** Pick resources in Edge or Chrome, or paste several links. Paperwing merges duplicates and lets you confirm the selection before starting.
+- **Split large downloads across connections.** When the server supports byte ranges and Paperwing can verify the file version, another connection can take over the remaining bytes of a stalled segment. Supported transfers resume from a checkpoint.
+- **Choose what to keep.** Select individual files in a torrent or magnet link. Choose the quality and audio track for supported HLS and DASH video on demand.
+- **Control bandwidth and verify files.** Set limits by site or time of day, follow the speed graph and check a completed file against its SHA-256 checksum.
 
 ## Start your first download
 
@@ -50,7 +58,7 @@
 
 | Source | What you can do | Limits |
 | --- | --- | --- |
-| HTTP / HTTPS | Download in segments over multiple connections, resume transfers and replace links. | Segments and resuming depend on server support and whether Paperwing can verify the file version. |
+| HTTP / HTTPS | Split downloads into adaptive segments, resume transfers and replace links. | Requires a direct file link. Ordinary Baidu Netdisk share pages are unsupported. |
 | Magnets and torrents | Choose individual files and change the selection during a download. | Supports BT v1 and hybrid torrents with a v1 component. Speed depends on available peers. |
 | HLS / DASH video on demand | Choose a quality and audio language. Combine compatible video and audio tracks into one MP4. | Supports unencrypted M3U8 playlists and static, single-period MPD manifests. Live and protected streams are unsupported. |
 | eD2k | Find sources, check your queue position and verify each part. | Requires a complete file link. Transfers depend on available sources and their upload queues. |
