@@ -8,7 +8,7 @@
   <meta name="description" content="用 Paperwing 管理网页下载、磁力链接和 BT 种子。免安装，无需登录，文件直接保存到本地。支持多连接分块下载、断点续传和可选的 Edge、Chrome 扩展。">
   <link rel="canonical" href="https://arekan556.github.io/Paperwing/">
   <link rel="icon" href="./assets/app.png">
-  <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./style.css?v=b2c642b2">
   <script defer src="./site.js"></script>
 </head>
 <body id="top">
@@ -32,7 +32,8 @@
       <img src="./assets/app.png" width="43" height="43" alt=""><img src="./assets/paperwing.svg" width="133" height="32" alt="Paperwing">
     </a>
     <nav id="primary" aria-label="主导航" data-label="Main">
-      <a href="#tour" data-en="Explore">功能预览</a>
+      <a href="#features" data-en="Features">功能一览</a>
+      <a href="#tour" data-en="Gallery">界面预览</a>
       <a href="#start" data-en="Get started">快速上手</a>
       <a href="#faq" data-en="FAQ">常见问题</a>
     </nav>
@@ -49,7 +50,7 @@
       <div class="copy">
         <div class="os"><svg class="icon" aria-hidden="true"><use href="#win"/></svg><span data-en="Download manager for Windows">Windows 下载器</span></div>
         <h1 id="headline"><span data-en="Download ">轻松下载，</span><em data-en="directly to your PC.">直达本地</em></h1>
-        <p class="lead"><span data-en="Manage web downloads, magnets and torrents in Paperwing.">用 Paperwing 集中管理网页下载、磁力链接和 BT 种子。</span> <span data-en="No account, no cloud drive. Just unzip and run.">无需登录，不用云盘，解压就能用。</span></p>
+        <p class="lead"><span data-en="Web downloads, magnets and torrents. ">集中管理网页下载、磁力链接和 BT 种子。</span><span data-en="No login or cloud drive.">无需登录，不用云盘。</span> <span data-en="Batch links, capture downloads and resume transfers.">支持批量添加、浏览器接管、分块下载与断点续传。</span></p>
         <div class="cta">
           <a class="button primary" href="https://github.com/arekan556/Paperwing/releases/latest/download/Paperwing-Windows-x64.zip" download>
             <svg class="icon" aria-hidden="true"><use href="#download"/></svg><span data-en="Download Paperwing">下载 Paperwing</span>
@@ -57,6 +58,7 @@
           <a class="button secondary" href="#extension">
             <svg class="icon" aria-hidden="true"><use href="#puzzle"/></svg><span data-en="Browser extension">浏览器扩展</span>
           </a>
+          <a class="jump-features" href="#features"><span data-en="Features">功能一览</span><svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
           <button id="watch" type="button" aria-haspopup="dialog" aria-controls="film" hidden>
             <svg viewBox="0 0 24 24" class="icon" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9.75 8.5 16 12l-6.25 3.5Z" fill="currentColor" stroke-width="1.1"/></svg>
             <span data-en="Watch film">观看短片</span><span class="runtime" aria-hidden="true">0:36</span>
@@ -151,7 +153,7 @@
         </button>
       </div>
     </section>
-    <section id="tour" aria-label="功能预览" data-label="Feature tour">
+    <section id="tour" aria-label="界面预览" data-label="App gallery">
       <div class="screen">
         <a class="shot" href="./assets/downloads.png" tabindex="0" aria-label="放大查看任务管理截图" data-label="View a larger transfers screenshot">
           <img alt="任务列表显示两项下载中、一项暂停、两项已完成" data-alt="A task list with two active, one paused and two completed downloads" width="1350" height="875" fetchpriority="high" src="./assets/downloads.png">
@@ -174,7 +176,7 @@
           <span class="circle zoom"><svg class="icon" aria-hidden="true"><use href="#magnify"/></svg></span>
         </a>
       </div>
-      <div class="picks" role="tablist" aria-label="选择功能" data-label="Select a feature" hidden>
+      <div class="picks" role="tablist" aria-label="切换界面截图" data-label="Choose a screenshot" hidden>
         <button role="tab" id="tab-0" data-en="Transfers" aria-selected="true" aria-controls="panel-0" tabindex="0">任务管理</button>
         <button role="tab" id="tab-1" data-en="Batch links" aria-selected="false" aria-controls="panel-1" tabindex="-1">批量添加</button>
         <button role="tab" id="tab-2" data-en="Torrents" aria-selected="false" aria-controls="panel-2" tabindex="-1">BT 选文件</button>
@@ -201,6 +203,64 @@
         <div role="tabpanel" id="panel-4" aria-labelledby="tab-4" hidden>
           <h2 data-en="From a frosted finish to clear glass">从柔和的雾面到通透的玻璃</h2>
           <p data-en="Open Settings → Appearance and Sound to preview window transparency. You can turn off paper flowers, interface animations and notification sounds independently.">在「设置 → 外观与声音」里拖动透明度滑块，预览窗口效果。折纸花藤、界面动效和下载提示音都可以单独关闭。</p>
+        </div>
+      </div>
+    </section>
+    <section class="features wrap" id="features" aria-labelledby="features-title">
+      <div class="feature-heading">
+        <h2 id="features-title" data-en="Features">功能一览</h2>
+        <a class="text-link" href="#start"><span data-en="Get started">快速上手</span><svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+      </div>
+      <div class="sources">
+        <div>
+          <h3 data-en="HTTP, HTTPS, eD2k and Thunder">HTTP / HTTPS、eD2k 与迅雷链接</h3>
+          <p data-en="Use direct web links or full eD2k file links. eD2k depends on available sources. Thunder links must point to a supported resource.">可下载网页直链和完整的 eD2k 文件链接。eD2k 取决于在线来源，迅雷链接需指向受支持的资源。</p>
+        </div>
+        <div>
+          <h3 data-en="Torrents and magnet links">BT 种子与磁力链接</h3>
+          <p data-en="Select files from v1 or hybrid v1 torrents, see the total size, and add files later. Speeds depend on available peers.">支持 BT v1 和含 v1 的混合种子。勾选文件时可看总大小，下载中途也能补选。速度取决于在线节点。</p>
+        </div>
+        <div>
+          <h3 data-en="HLS and DASH video">HLS / DASH 点播</h3>
+          <p data-en="Choose quality and audio for unencrypted on-demand video. Compatible tracks can be merged into MP4. DASH requires a static, single-period manifest.">为未加密的点播内容选画质和音轨，兼容的音视频可合并为 MP4。DASH 仅支持静态单时段清单。</p>
+        </div>
+      </div>
+      <div class="feature-list">
+        <div>
+          <h3><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h11a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2ZM8 3h11a2 2 0 0 1 2 2v11M7 14l2.5 2.5L15 11"/></svg><span data-en="Batch downloads">批量添加与去重</span></h3>
+          <p data-en="Copied file links and links from your browser appear together. Duplicates merge automatically. Select files and choose one folder for the batch.">复制的直链和浏览器发来的链接汇入同一列表，重复项自动合并。勾选需要的文件，选一次目录就能开始。</p>
+        </div>
+        <div>
+          <h3><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM2 9h20M6 6.5h.2m3 0h.2M12 12v5m-2.6-2.5L12 17l2.6-2.5"/></svg><span data-en="Browser capture and filtering">浏览器接管与资源悬浮栏</span></h3>
+          <p data-en="The Edge and Chrome extension can capture eligible public HTTPS links. Its floating panel filters by name, type and size and keeps selections across pages. Both features are opt-in.">Edge / Chrome 扩展可接管符合规则的公开 HTTPS 直链。悬浮栏可按名称、类型和大小筛选，跨页勾选。两项默认关闭。</p>
+        </div>
+        <div>
+          <h3><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v10m-3-3 3 3 3-3m5-7v7m-3-3 3 3 3-3m5-4v10m-3-3 3 3 3-3M3 19.5h5m3 0h3m3 0h4"/></svg><span data-en="Adaptive chunks and resume">动态分块与断点续传</span></h3>
+          <p data-en="When the server supports ranges and the file version is verifiable, multiple connections can download chunks and resume transfers. Another connection can take over a stalled chunk.">服务器支持分段且能确认文件版本时，可用多个连接分块下载并续传。某段停滞时，其他连接可接手剩余部分。</p>
+        </div>
+        <div>
+          <h3><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 21 6v6c0 4.5-4.8 8.4-9 10-4.2-1.6-9-5.5-9-10V6Zm-4 10 2.8 2.8L16 9.6"/></svg><span data-en="Replace links and verify files">更换链接与文件校验</span></h3>
+          <p data-en="Replace an expired web link manually or from the browser. If verification succeeds, keep your progress. Compare a completed file with its published SHA-256 checksum.">网页链接失效后，可以粘贴新地址或从浏览器获取。验证通过后沿用进度。单文件下载完成后可比对 SHA-256。</p>
+        </div>
+        <div>
+          <h3><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18a10 10 0 1 1 18 0M12 15l5-6M6 13h1m1-5 .5.6M12 6v1m5 6h1M4 19h16"/></svg><span data-en="Site rules and speed limits">站点规则与分时限速</span></h3>
+          <p data-en="Set speed limits per site or by time of day, and cap simultaneous downloads. Adjust connection limits for each web transfer and inspect its speed graph and chunk progress.">按站点或时段限速，限制同时下载的任务数。单个网页任务可调连接上限，详情中可看速度曲线和分段进度。</p>
+        </div>
+        <div>
+          <h3><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M17.5 10.5a7 7 0 1 1-14 0 7 7 0 1 1 14 0ZM16 16l5 5M7.5 9H13m-5.5 3H11"/></svg><span data-en="Search, filters and recycle bin">搜索、分类与回收站</span></h3>
+          <p data-en="Press Ctrl + F to find names or source URLs. Filter by status and six file types. Moving a task to the recycle bin keeps completed files.">按 Ctrl + F 搜文件名或来源链接，再按状态和六种文件类型筛选。移至回收站会保留已完成的文件。</p>
+        </div>
+        <div>
+          <h3><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM12 17v4m-4 0h8M8 10l3 3 5-6"/></svg><span data-en="Tray and notifications">托盘下载与提示音</span></h3>
+          <p data-en="Keep downloads running in the system tray. Optional sounds mark completion or failure. Starting and resuming stay quiet.">关闭窗口时收至系统托盘，下载继续。完成或失败时可播放提示音，开始和恢复下载时保持安静。</p>
+        </div>
+        <div>
+          <h3><img class="icon" src="./assets/app.png" alt="" width="22" height="22"><span data-en="Glass and origami">玻璃外观与折纸动效</span></h3>
+          <p data-en="Preview the window from frosted to clear glass. Draw a route for the origami bird in an empty queue. Switch off paper flowers and interface animations independently.">拖动滑块预览从高斯模糊到液态玻璃的效果。空列表里可以画出纸鸟航线，折纸花藤和界面动效也能单独关闭。</p>
+        </div>
+        <div>
+          <h3><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 9a9 9 0 0 0-15-3.3L3 8m0-5v5h5M3.5 15a9 9 0 0 0 15 3.3L21 16m0 5v-5h-5M12 8v8m-3-3 3 3 3-3"/></svg><span data-en="Manual and incremental updates">手动检查与增量更新</span></h3>
+          <p data-en="Check manually by default, or opt into automatic downloads or installation while idle. Updates verify signatures and checksums and use a matching incremental package when available.">默认手动检查，也可选择自动下载或空闲安装。更新时校验发布签名和文件摘要，有匹配的增量包时优先使用。</p>
         </div>
       </div>
     </section>
@@ -267,6 +327,10 @@
           <summary><span data-en="What happens to my files in the recycle bin?">把任务移到回收站，会丢失文件吗？</span></summary>
           <p data-en="Moving a task to the app’s recycle bin keeps completed files. Unfinished transfers stop and some temporary data may be cleared.">移到应用内的回收站会保留已完成的文件。未完成的下载会停止，部分临时数据可能被清理。</p>
           <p><strong data-en="Deleting a task permanently or emptying the bin also deletes local files by default.">永久删除任务或清空回收站时，默认同时删除本地文件。</strong><span data-en=" To keep your files, uncheck the option to delete local files and choose to delete only the records.">如需保留文件，请取消勾选「同时删除本地文件」，再点「仅删除记录」。</span></p>
+        </details>
+        <details>
+          <summary><span data-en="Can I download directly from a Baidu Netdisk share page?">百度网盘分享页可以直接下载吗？</span></summary>
+          <p data-en="Paperwing can’t download directly from a standard Baidu Netdisk share page. A share URL opens a webpage. Paperwing needs a supported file link. The extension does not forward login credentials.">暂不支持从普通百度网盘分享页直下。分享链接打开的是网页，Paperwing 需要可访问的文件直链。浏览器扩展不会转发登录信息。</p>
         </details>
         <details>
           <summary><span data-en="Which downloads can the browser hand off?">浏览器会把哪些下载交给 Paperwing？</span></summary>
