@@ -268,6 +268,8 @@ fn inspect(path: &Path, expected: Option<&Stamp>, delete: bool) -> Result<Option
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e).context("无法确认本地文件身份"),
         };
+        #[cfg(target_os = "macos")]
+        let meta = crate::macos_paths::system_directory(&current, meta)?;
         if current != path {
             ensure!(meta.is_dir(), LINKED);
             continue;

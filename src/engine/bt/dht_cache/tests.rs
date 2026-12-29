@@ -316,7 +316,17 @@ async fn oversized_udp_datagram_does_not_stop_dht_replies() -> Result<()> {
     assert!(first.contains(b"9:find_node"));
     let client = UdpSocket::bind("127.0.0.1:0").await?;
     // WinSock reports WSAEMSGSIZE for this datagram. The next one is a valid ping.
-    client.send_to(&vec![0; 20 * 1024], first.sender).await?;
+    let oversized = client.send_to(&vec![0; 20 * 1024], first.sender).await;
+    #[cfg(target_os = "macos")]
+    let oversized = match oversized {
+        // Darwin's default UDP send limit is smaller than the DHT read
+        // buffer. Still exercise malformed datagram recovery on that host.
+        Err(e) if e.raw_os_error() == Some(libc::EMSGSIZE) => {
+            client.send_to(&vec![0; 8192], first.sender).await
+        }
+        result => result,
+    };
+    oversized?;
     let ping = b"d1:ad2:id20:abcdefghijklmnopqrste1:q4:ping1:t2:ok1:y1:qe";
     client.send_to(ping, first.sender).await?;
     let reply = Query::receive(&client).await?;

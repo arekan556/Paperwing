@@ -28,6 +28,7 @@ pub struct Files {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(not(windows), derive(Default))]
 #[serde(default)]
 pub struct System {
     pub clipboard_links: bool,
@@ -36,10 +37,11 @@ pub struct System {
     pub notify_failure: bool,
 }
 
+#[cfg(windows)]
 impl Default for System {
     fn default() -> Self {
         Self {
-            clipboard_links: cfg!(windows),
+            clipboard_links: true,
             keep_awake: false,
             notify_success: false,
             notify_failure: false,

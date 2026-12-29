@@ -36,6 +36,7 @@ public final class MainActivity extends Activity {
     private Downloads downloads;
     private FrameLayout content;
     private Home home;
+    private NetworkWatch network;
     private DraftPage draft;
     private boolean visible, refreshing, scheduled, refreshCompleted, serviceError;
     private List<Core.Link> pendingPermission;
@@ -155,11 +156,14 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         visible = true;
+        network = new NetworkWatch(this, main, home);
         refresh(true);
     }
 
     @Override protected void onPause() {
         visible = false;
+        if (network != null) network.stop();
+        network = null;
         main.removeCallbacks(poll);
         super.onPause();
     }
@@ -196,11 +200,15 @@ public final class MainActivity extends Activity {
     private void refreshed(List<Downloads.Task> result) {
         if (!alive()) return;
         refreshing = false;
-        boolean running = false;
+        boolean running = false, transferring = false;
         if (result != null) {
             serviceError = false;
             tasks = result;
-            for (Downloads.Task task : result) running |= task.active();
+            for (Downloads.Task task : result) {
+                if (!task.active()) continue;
+                running = true;
+                if (!task.waiting()) transferring = true;
+            }
             home.update();
             if (draft != null) draft.sync();
         } else {
@@ -213,7 +221,9 @@ public final class MainActivity extends Activity {
             scheduled = refreshCompleted = false;
             refresh(all);
         } else if (running || serviceError) {
-            main.postDelayed(poll, serviceError ? 4500 : 1000);
+            // Only this foreground timer queries DownloadManager. Network events
+            // update the displayed reason without triggering any new poll.
+            main.postDelayed(poll, serviceError ? 4500 : transferring ? 1600 : 4000);
         }
     }
 

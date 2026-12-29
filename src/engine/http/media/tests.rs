@@ -46,6 +46,7 @@ struct Log {
     bad_audio: AtomicBool,
     failures: AtomicUsize,
     second_segment: tokio::sync::Notify,
+    retry_started: tokio::sync::Notify,
     cut_stream: tokio::sync::Notify,
 }
 
@@ -190,6 +191,7 @@ async fn serve(
             packet(4).into_response()
         }
         "/retry.ts" => {
+            log.retry_started.notify_one();
             if log.failures.fetch_add(1, Relaxed) == 0 {
                 StatusCode::BAD_GATEWAY.into_response()
             } else {
@@ -521,12 +523,7 @@ async fn pause_interrupts_hls_segment_retry_delay() -> Result<()> {
         ..Network::default()
     };
     let (tx, info, task) = server.start_with("retry.m3u8", &part, options)?;
-    timeout(Duration::from_secs(2), async {
-        while server.count("/retry.ts") == 0 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await?;
+    timeout(Duration::from_secs(2), server.log.retry_started.notified()).await?;
     tx.send(true)?;
     assert!(!timeout(Duration::from_secs(2), task).await???);
     assert_eq!(info.connections.load(Relaxed), 0);

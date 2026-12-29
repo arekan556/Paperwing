@@ -249,12 +249,16 @@ async fn throttled_writes_do_not_expire_other_body_reads() -> Result<()> {
         headers(&mut second, n, 2 * n, 2 * n).await?;
         // The shared writer will be busy debiting this body for longer than
         // the network timeout. There is no opportunity to poll the second.
-        first.write_all(&vec![42; n]).await?;
-        while progress.done.load(Relaxed) < 12 * 1024 {
-            sleep(Duration::from_millis(25)).await;
-        }
-        limits.set_limit(0);
-        second.write_all(&vec![43; n]).await?;
+        // Don't wait for a full MiB to fit in the kernel's send buffer
+        // before releasing the limiter. A small buffer causes backpressure.
+        let body = vec![42; n];
+        tokio::try_join!(first.write_all(&body), async {
+            while progress.done.load(Relaxed) < 12 * 1024 {
+                sleep(Duration::from_millis(25)).await;
+            }
+            limits.set_limit(0);
+            second.write_all(&vec![43; n]).await
+        })?;
         Ok::<_, anyhow::Error>(())
     };
     let (done, ()) = timeout(Duration::from_secs(7), async {

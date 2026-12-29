@@ -54,6 +54,8 @@ fn check_directory(path: &Path, allow_missing: bool) -> Result<()> {
             Err(err) if allow_missing && err.kind() == ErrorKind::NotFound => return Ok(()),
             Err(err) => return Err(err).context("无法访问保存目录"),
         };
+        #[cfg(target_os = "macos")]
+        let meta = crate::macos_paths::system_directory(&current, meta)?;
         ensure!(
             !is_link(&meta),
             "保存目录包含符号链接或重解析点，请更换目录"

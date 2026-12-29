@@ -98,6 +98,16 @@ pub(crate) fn inspect_magnet(
         info
     } else {
         ensure!(!cancelled(&cancel), "已取消解析");
+        // A local metadata regression must not announce a test hash to public
+        // peers. Only the explicit public benchmark may fall back to discovery.
+        #[cfg(test)]
+        ensure!(
+            std::env::var("PF_QA_PUBLIC_MAGNET")
+                .ok()
+                .and_then(|value| crate::model::normalize_source(&value).ok())
+                .is_some_and(|approved| approved == source),
+            "本地测试缺少已验证的种子缓存，已停止公网查询"
+        );
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("pf-magnet-preview")

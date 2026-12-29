@@ -40,6 +40,8 @@ pub(super) fn check_root(root: &Path) -> Result<()> {
         part.push(component);
         if let Component::Normal(_) = component {
             let entry = fs::symlink_metadata(&part)?;
+            #[cfg(target_os = "macos")]
+            let entry = crate::macos_paths::system_directory(&part, entry)?;
             ensure!(
                 entry.is_dir() && !metadata::linked(&entry),
                 "BT 缓存目录无效"

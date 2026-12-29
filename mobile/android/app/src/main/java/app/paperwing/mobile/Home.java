@@ -38,6 +38,9 @@ final class Home extends BaseAdapter {
             DateFormat.SHORT, DateFormat.SHORT, Locale.SIMPLIFIED_CHINESE);
     final LinearLayout page;
     int filter;
+    private int shownFilter = -1;
+    private Core.Connection network = Core.Connection.UNKNOWN;
+    private long mobileLimit = -1;
 
     Home(MainActivity activity, int filter) {
         this.activity = activity;
@@ -117,11 +120,22 @@ final class Home extends BaseAdapter {
     }
 
     void update() {
-        visible.clear();
+        List<Downloads.Task> next = new ArrayList<>();
         for (Downloads.Task task : activity.tasks) {
             int status = task.active() ? 1 : task.complete() ? 2 : 3;
-            if (filter == 0 || filter == status) visible.add(task);
+            if (filter == 0 || filter == status) next.add(task);
         }
+        boolean changed = filter != shownFilter || visible.size() != next.size();
+        for (int i = 0; !changed && i < next.size(); i++) {
+            changed = visible.get(i).id != next.get(i).id;
+        }
+        visible.clear();
+        visible.addAll(next);
+        if (!changed) {
+            updateAttachedRows();
+            return;
+        }
+        shownFilter = filter;
         count.setText("共 " + visible.size() + " 项");
         emptyTitle.setText(EMPTY[filter]);
         emptyHelp.setText(filter == 0
@@ -130,6 +144,29 @@ final class Home extends BaseAdapter {
                 : filter == 2 ? "文件完成下载后，会出现在这里。"
                 : "已取消和下载失败的任务会出现在这里。");
         notifyDataSetChanged();
+    }
+
+    void networkChanged(Core.Connection connection, long limit) {
+        if (network == connection && mobileLimit == limit) return;
+        network = connection;
+        mobileLimit = limit;
+        updateAttachedRows();
+    }
+
+    // A progress or connectivity change is not a structural list change.
+    // Keep scroll position, accessibility focus and the existing touch targets.
+    private void updateAttachedRows() {
+        int first = list.getFirstVisiblePosition() - list.getHeaderViewsCount();
+        for (int i = 0; i < list.getChildCount(); i++) {
+            int position = first + i;
+            if (position < 0 || position >= visible.size()) continue;
+            Object tag = list.getChildAt(i).getTag();
+            if (tag instanceof Row) ((Row) tag).show(visible.get(position));
+        }
+    }
+
+    private static void label(TextView view, String value) {
+        if (!TextUtils.equals(view.getText(), value)) view.setText(value);
     }
 
     @Override public boolean areAllItemsEnabled() { return false; }
@@ -164,6 +201,7 @@ final class Home extends BaseAdapter {
                 android.R.attr.progressBarStyleHorizontal);
         final Button forget, action;
         Downloads.Task current;
+        Core.Hold previousHold;
 
         Row() {
             outer.setTag(this);
@@ -209,7 +247,27 @@ final class Home extends BaseAdapter {
         }
 
         void show(Downloads.Task task) {
+            Core.Hold hold = task.hold(network, mobileLimit);
+            Downloads.Task old = current;
             current = task;
+            boolean rebind = old == null || old.id != task.id || old.state != task.state
+                    || old.created != task.created || !old.name.equals(task.name)
+                    || !old.url.equals(task.url) || !old.detail.equals(task.detail) || hold != previousHold;
+            previousHold = hold;
+            if (!rebind && old.downloaded == task.downloaded && old.total == task.total) return;
+            boolean active = task.active();
+            int pct = Core.percent(task.downloaded, task.total);
+            boolean measured = active && pct >= 0 && (hold == null || task.downloaded > 0);
+            progress.setVisibility(measured ? View.VISIBLE : View.GONE);
+            if (measured && progress.getProgress() != pct) progress.setProgress(pct);
+            String title = hold == null ? task.status() : hold.title;
+            label(status, title + (measured ? "  ·  " + pct + "%" : ""));
+            String amount = active ? Core.progressText(task.downloaded, task.total, hold != null)
+                    : (task.complete() ? Core.bytes(task.downloaded) + "   ·   " : "")
+                    + time.format(new Date(task.created));
+            label(size, amount);
+            size.setVisibility(amount.isEmpty() ? View.GONE : View.VISIBLE);
+            if (!rebind) return;
             int dot = task.name.lastIndexOf('.');
             String ext = dot < 0 ? "" : task.name.substring(dot + 1).toUpperCase(Locale.ROOT);
             if (!ext.matches("[0-9A-Z]{1,4}")) ext = "FILE";
@@ -222,20 +280,11 @@ final class Home extends BaseAdapter {
             suffix.setTextColor(color);
             file.setText(task.name);
             host.setText(task.host());
-            boolean active = task.active();
-            int pct = Core.percent(task.downloaded, task.total);
-            progress.setVisibility(active ? View.VISIBLE : View.GONE);
-            progress.setIndeterminate(pct < 0);
-            if (pct >= 0) progress.setProgress(pct);
-            status.setText(task.status() + (active && pct >= 0 ? "  ·  " + pct + "%" : ""));
             status.setTextColor(task.complete() ? GREEN : active ? BLUE
                     : task.state == Downloads.CANCELED ? MUTED : RED);
-            size.setText(active ? Core.bytes(task.downloaded)
-                    + (task.total > 0 ? " / " + Core.bytes(task.total) : "")
-                    : (task.complete() ? Core.bytes(task.downloaded) + "   ·   " : "")
-                    + time.format(new Date(task.created)));
-            detail.setText(task.detail);
-            detail.setVisibility(task.detail.isEmpty() ? View.GONE : View.VISIBLE);
+            String advice = hold == null ? task.detail : hold.advice;
+            label(detail, advice);
+            detail.setVisibility(advice.isEmpty() ? View.GONE : View.VISIBLE);
             detail.setTextColor(active ? MUTED : RED);
             forget.setVisibility(active ? View.GONE : View.VISIBLE);
             forget.setContentDescription("移除记录，" + task.name);

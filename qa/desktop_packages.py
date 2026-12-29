@@ -68,6 +68,10 @@ class DesktopPackages(unittest.TestCase):
             path.parent.mkdir(exist_ok=True, parents=True)
             path.write_bytes(b"do not ship")
         self.enterContext(mock.patch.object(desktop, "ROOT", self.source))
+        self.notices = self.enterContext(mock.patch.object(
+            desktop.desktop_notices, "generate",
+            side_effect=lambda root, platform, arch: f"{platform}-{arch} notices".encode(),
+        ))
         self.version = desktop.release_version(None)
 
     def build(self, platform="linux", arch="x86_64", **kwargs):
@@ -103,7 +107,9 @@ class DesktopPackages(unittest.TestCase):
                     self.assertEqual(files["Paperwing/paperwing"], self.binary.read_bytes())
                     self.assertEqual(files["Paperwing/paperwing.png"], (ROOT / "assets/app.png").read_bytes())
                     self.assertNotIn(b"\r", files["Paperwing/install-desktop.py"])
-                    for name in RESOURCES:
+                    self.notices.assert_called_with(self.source, "linux", arch)
+                    self.assertEqual(files["Paperwing/THIRD-PARTY-NOTICES.txt"], f"linux-{arch} notices".encode())
+                    for name in RESOURCES - {"THIRD-PARTY-NOTICES.txt"}:
                         self.assertEqual(files["Paperwing/" + name], (ROOT / name).read_bytes())
 
     def test_macos_layout_plist_icon_permissions_and_reproducibility(self):
@@ -126,7 +132,9 @@ class DesktopPackages(unittest.TestCase):
                                     stat.S_IFREG | (0o755 if member.filename == exe else 0o644))
                         self.assertEqual(member.external_attr >> 16, expected)
                     self.assertEqual(archive.read(exe), self.binary.read_bytes())
-                    for name in RESOURCES:
+                    self.notices.assert_called_with(self.source, "macos", arch)
+                    self.assertEqual(archive.read(assets + "THIRD-PARTY-NOTICES.txt"), f"macos-{arch} notices".encode())
+                    for name in RESOURCES - {"THIRD-PARTY-NOTICES.txt"}:
                         self.assertEqual(archive.read(assets + name), (ROOT / name).read_bytes())
                     plist = plistlib.loads(archive.read(base + "Info.plist"))
                     self.assertEqual(plist["CFBundleIdentifier"], "io.github.arekan556.paperwing")
@@ -211,7 +219,17 @@ class DesktopPackages(unittest.TestCase):
 
     def test_cli_resolves_resources_outside_the_checkout(self):
         self.binary.write_bytes(fixture("linux", "x86_64", self.version))
-        command = [sys.executable, "-B", ROOT / "tools/package_desktop.py", "--platform", "linux",
+        tools = self.source / "tools"
+        tools.mkdir()
+        for filename in ("package_desktop.py", "package_edge.py"):
+            shutil.copyfile(ROOT / "tools" / filename, tools / filename)
+        # This synthetic project has no dependency graph. Exercise the real CLI
+        # without reading the calling machine's Cargo registry in a child process.
+        (tools / "desktop_notices.py").write_text(
+            "def generate(root, platform, arch):\n    return (platform + '-' + arch).encode()\n",
+            encoding="utf-8",
+        )
+        command = [sys.executable, "-B", tools / "package_desktop.py", "--platform", "linux",
                    "--arch", "x86_64", "--binary", "paperwing", "--output", "out", "--version", self.version]
         result = subprocess.run(command, check=True, capture_output=True, text=True, cwd=self.base)
         archive = self.base / "out" / f"Paperwing-{self.version}-linux-x86_64.tar.gz"
@@ -239,12 +257,16 @@ class DesktopPackages(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "extension ID"):
             self.build(output=self.base / "wrong-id")
         manifest.write_text(json.dumps(values))
-        for name in ("LICENSE", "THIRD-PARTY-NOTICES.txt", "browser/extension/observer.js"):
+        for name in ("LICENSE", "browser/extension/observer.js"):
             asset = self.source / name
             asset.write_bytes(b"")
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "Empty file"):
                 self.build(output=self.base / "invalid")
             shutil.copyfile(ROOT / name, asset)
+        self.notices.side_effect = ValueError("Missing dependency notices")
+        with self.assertRaisesRegex(ValueError, "Missing dependency notices"):
+            self.build(output=self.base / "missing-notices")
+        self.assertEqual(list((self.base / "missing-notices").iterdir()), [])
 
     def test_symlinked_assets_are_not_shipped(self):
         self.binary.write_bytes(fixture("linux", "x86_64", self.version))

@@ -117,6 +117,8 @@ fn open(path: &Path) -> Result<File> {
             _ => bail!("文件路径无效"),
         }
         let meta = fs::symlink_metadata(&part).context("找不到文件，可能已移动、删除或无权访问")?;
+        #[cfg(target_os = "macos")]
+        let meta = crate::macos_paths::system_directory(&part, meta)?;
         ensure!(ordinary(&meta), NOT_FILE);
         ensure!(
             if part == path {

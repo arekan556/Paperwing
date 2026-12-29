@@ -98,8 +98,7 @@ textarea {
   resize: vertical;
 }
 #entry .line { margin-top: 12px; }
-#inputError, #notice[data-error=true] { color: var(--error); }
-#inputError { margin-top: 6px; }
+#inputError { margin-top: 6px; color: var(--error); }
 #scan { padding: 1px 0 10px; }
 .search { padding: 6px 8px 6px 13px; gap: 8px; border-bottom: 1px solid var(--line); }
 .search svg, .detail { color: var(--muted); flex: none; }
@@ -163,6 +162,7 @@ footer {
 }
 #count { font-size: 1rem; font-variant-numeric: tabular-nums; }
 #notice:not(:empty) { padding-block: 4px; font-weight: 600; color: var(--accent); }
+#notice[data-error=true] { color: var(--error); }
 #privacy { margin: 2px 0 9px; font-size: .85rem; }
 .send { width: 100%; min-height: 48px; font-size: 1.05rem; }
 @media (max-width: 350px) {

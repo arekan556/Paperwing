@@ -156,6 +156,7 @@ struct HomeView: View {
             Label("新建下载", systemImage: "plus").font(.headline)
                 .frame(maxWidth: .infinity, minHeight: 34)
         }
+        .accessibilityIdentifier("download.new")
         .buttonStyle(.borderedProminent)
         .tint(Color(red: 0.02, green: 0.34, blue: 0.76))
         .buttonBorderShape(.capsule)
@@ -329,6 +330,7 @@ private struct DownloadCard: View {
         Button {
             do { preview = try downloads.export(record) } catch { inbox.notice = error.localizedDescription }
         } label: { Label("打开", systemImage: "doc") }
+        .accessibilityIdentifier("download.open")
         Button {
             do { sharing = try downloads.export(record) } catch { inbox.notice = error.localizedDescription }
         } label: { Label("分享", systemImage: "square.and.arrow.up") }

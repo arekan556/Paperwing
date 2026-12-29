@@ -84,6 +84,7 @@ struct AddView: View {
                     .frame(minHeight: 156)
                     .scrollContentBackground(.hidden)
                     .accessibilityLabel("输入链接，每行一条")
+                    .accessibilityIdentifier("draft.input")
                 if input.isEmpty {
                     Text("每行一条链接，最多 100 条")
                         .foregroundStyle(.secondary).padding(.horizontal, 5).padding(.vertical, 8)
@@ -146,6 +147,7 @@ struct AddView: View {
             .buttonStyle(.borderedProminent)
             .tint(Color(red: 0.02, green: 0.34, blue: 0.76))
             .disabled(links.isEmpty ? input.isEmpty : accepted.isEmpty)
+            .accessibilityIdentifier(links.isEmpty ? "draft.parse" : "draft.start")
         }
         .padding()
         .background(.regularMaterial)

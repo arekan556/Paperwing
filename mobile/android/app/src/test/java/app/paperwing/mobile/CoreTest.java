@@ -12,6 +12,10 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 
+import static app.paperwing.mobile.Core.Connection;
+import static app.paperwing.mobile.Core.Hold;
+import static app.paperwing.mobile.Core.Reason;
+
 /** Dependency-free host tests. Compile alongside Core.java and run CoreTest.main. */
 public final class CoreTest {
     private static int checks;
@@ -220,6 +224,38 @@ public final class CoreTest {
         }
     }
 
+    private static void waiting() {
+        expect(Connection.LOGIN, Core.connection(true, true, false, false, false));
+        expect(Connection.LOCAL, Core.connection(false, false, false, false, false));
+        expect(Connection.UNVERIFIED, Core.connection(true, false, false, false, false));
+        expect(Connection.ROAMING, Core.connection(true, false, true, true, true));
+        expect(Connection.CELLULAR, Core.connection(true, false, true, false, true));
+        expect(Connection.ONLINE, Core.connection(true, false, true, false, false));
+        expect(Hold.OFFLINE, Core.hold(Reason.PENDING, Connection.OFFLINE, -1, -1));
+        expect(Hold.OFFLINE, Core.hold(Reason.NETWORK, Connection.OFFLINE, 12, -1));
+        expect(Hold.LOGIN, Core.hold(Reason.PENDING, Connection.LOGIN, -1, -1));
+        expect(Hold.LOCAL, Core.hold(Reason.PENDING, Connection.LOCAL, -1, -1));
+        expect(Hold.UNVERIFIED, Core.hold(Reason.PENDING, Connection.UNVERIFIED, -1, -1));
+        expect(Hold.UNVERIFIED, Core.hold(Reason.NETWORK, Connection.UNVERIFIED, 1024, 10));
+        expect(Hold.ROAMING, Core.hold(Reason.PENDING, Connection.ROAMING, 1024, 10));
+        expect(Hold.SCHEDULED, Core.hold(Reason.PENDING, Connection.ONLINE, 1024, 10));
+        expect(Hold.SCHEDULED, Core.hold(Reason.PENDING, Connection.CELLULAR, -1, 10));
+        expect(Hold.SCHEDULED, Core.hold(Reason.PENDING, Connection.CELLULAR, 1024, -1));
+        expect(Hold.SCHEDULED, Core.hold(Reason.PENDING, Connection.CELLULAR, 1024, 1024));
+        expect(Hold.WIFI, Core.hold(Reason.PENDING, Connection.CELLULAR, 1025, 1024));
+        expect(Hold.WIFI, Core.hold(Reason.WIFI, Connection.ONLINE, -1, -1));
+        expect(Hold.NETWORK, Core.hold(Reason.NETWORK, Connection.ONLINE, 512, -1));
+        expect(Hold.RETRY, Core.hold(Reason.RETRY, Connection.OFFLINE, -1, -1));
+        expect(Hold.PAUSED, Core.hold(Reason.OTHER, Connection.ONLINE, 12, -1));
+        expect(Hold.UNKNOWN, Core.hold(Reason.PENDING, Connection.UNKNOWN, 12, -1));
+        expect("", Core.progressText(0, -1, true));
+        expect("1 KB", Core.progressText(0, 1024, true));
+        expect("512 B / 1 KB", Core.progressText(512, 1024, true));
+        expect("0 B / 1 KB", Core.progressText(0, 1024, false));
+        expect("1 MB", Core.progressText(1048576, -1, false));
+        expect(Core.progressText(1048576, -1, false), Core.progressText(1048580, -1, false));
+    }
+
     public static void main(String[] args) throws IOException {
         links();
         envelopes();
@@ -229,6 +265,7 @@ public final class CoreTest {
         progress();
         privacy();
         publish();
+        waiting();
         System.out.println("OK  " + checks + " Paperwing core checks");
     }
 }

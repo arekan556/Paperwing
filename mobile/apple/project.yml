@@ -90,17 +90,31 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: $(PAPERWING_BUNDLE_ID).tests
         GENERATE_INFOPLIST_FILE: YES
 
+  PaperwingUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: Paperwing
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(PAPERWING_BUNDLE_ID).uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Paperwing
+
 schemes:
   Paperwing:
     build:
       targets:
         Paperwing: all
         PaperwingTests: [test]
+        PaperwingUITests: [test]
     run:
       config: Debug
     test:
       config: Debug
       targets:
         - PaperwingTests
+        - PaperwingUITests
     archive:
       config: Release

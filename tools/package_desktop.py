@@ -22,8 +22,10 @@ import tomllib
 import zipfile
 
 if __package__:
+    from . import desktop_notices
     from . import package_edge as edge
 else:
+    import desktop_notices
     import package_edge as edge
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -186,8 +188,8 @@ def stage(root: Path, binary: Path, platform: str, arch: str, version: str, code
         path.write_bytes(content)
         entries[path] = mode
 
-    for name in ("LICENSE", "THIRD-PARTY-NOTICES.txt"):
-        write(resources / name, edge.read_asset(ROOT, name))
+    write(resources / "LICENSE", edge.read_asset(ROOT, "LICENSE"))
+    write(resources / "THIRD-PARTY-NOTICES.txt", desktop_notices.generate(ROOT, platform, arch))
     for name, content in extension_files().items():
         write(resources / "browser/extension" / name, content)
     if mac:

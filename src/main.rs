@@ -10,6 +10,8 @@ mod file_rules;
 #[cfg(test)]
 mod integration_tests;
 mod list;
+#[cfg(any(target_os = "macos", all(unix, test)))]
+mod macos_paths;
 mod model;
 mod preferences;
 mod session;

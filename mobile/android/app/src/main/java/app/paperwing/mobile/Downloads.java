@@ -58,7 +58,7 @@ final class Downloads extends SQLiteOpenHelper {
         final long id, created;
         final String url;
         String name, stage, destination;
-        int state;
+        int state, pauseReason;
         long downloaded, total;
         String detail;
 
@@ -90,6 +90,24 @@ final class Downloads extends SQLiteOpenHelper {
 
         boolean complete() {
             return state == STATUS_SUCCESSFUL;
+        }
+
+        boolean waiting() {
+            return state == STATUS_PENDING || state == STATUS_PAUSED;
+        }
+
+        Core.Hold hold(Core.Connection connection, long mobileLimit) {
+            if (!waiting()) return null;
+            Core.Reason reason = Core.Reason.PENDING;
+            if (state == STATUS_PAUSED) {
+                switch (pauseReason) {
+                    case PAUSED_WAITING_FOR_NETWORK: reason = Core.Reason.NETWORK; break;
+                    case PAUSED_QUEUED_FOR_WIFI: reason = Core.Reason.WIFI; break;
+                    case PAUSED_WAITING_TO_RETRY: reason = Core.Reason.RETRY; break;
+                    default: reason = Core.Reason.OTHER; break;
+                }
+            }
+            return Core.hold(reason, connection, total, mobileLimit);
         }
 
         String host() {
@@ -255,6 +273,7 @@ final class Downloads extends SQLiteOpenHelper {
                 if (task == null) continue;
                 int state = rows.getInt(rows.getColumnIndexOrThrow(COLUMN_STATUS));
                 int reason = rows.getInt(rows.getColumnIndexOrThrow(COLUMN_REASON));
+                task.pauseReason = reason;
                 long done = rows.getLong(rows.getColumnIndexOrThrow(COLUMN_BYTES_DOWNLOADED_SO_FAR));
                 long total = rows.getLong(rows.getColumnIndexOrThrow(COLUMN_TOTAL_SIZE_BYTES));
                 String detail = describe(state, reason);
@@ -566,14 +585,6 @@ final class Downloads extends SQLiteOpenHelper {
     }
 
     private static String describe(int state, int reason) {
-        if (state == STATUS_PAUSED) {
-            switch (reason) {
-                case PAUSED_WAITING_FOR_NETWORK: return "网络恢复后将继续";
-                case PAUSED_QUEUED_FOR_WIFI: return "等待连接 Wi-Fi";
-                case PAUSED_WAITING_TO_RETRY: return "系统稍后会自动重试";
-                default: return "系统暂停了下载";
-            }
-        }
         if (state != STATUS_FAILED) return "";
         switch (reason) {
             case ERROR_INSUFFICIENT_SPACE: return "存储空间不足";

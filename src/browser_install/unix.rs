@@ -73,6 +73,8 @@ fn directory(dir: &Path, create: bool) -> Result<Directory> {
             }
             result => result?,
         };
+        #[cfg(target_os = "macos")]
+        let meta = crate::macos_paths::system_directory(path, meta)?;
         if !meta.is_dir() || meta.is_symlink() {
             return Ok(Directory::Conflict);
         }

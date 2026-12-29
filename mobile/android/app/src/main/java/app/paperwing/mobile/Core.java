@@ -215,6 +215,64 @@ final class Core {
         throw new IllegalStateException("No available filename");
     }
 
+    enum Connection { UNKNOWN, OFFLINE, LOGIN, LOCAL, UNVERIFIED, ROAMING, CELLULAR, ONLINE }
+    enum Reason { PENDING, NETWORK, WIFI, RETRY, OTHER }
+    enum Hold {
+        UNKNOWN("等待系统调度", "暂时无法读取网络状态，请确认网络可用。"),
+        OFFLINE("未连接网络", "请检查飞行模式，连接 Wi-Fi 或开启移动数据。"),
+        LOGIN("等待网络登录", "请在系统设置中登录网络，或切换网络。"),
+        LOCAL("当前网络仅限本地", "请换用可上网的 Wi-Fi 或移动网络。"),
+        UNVERIFIED("网络待验证", "系统尚未确认能上网，请稍候或切换网络。"),
+        ROAMING("等待非漫游网络", "下载不使用漫游流量，请连接 Wi-Fi。"),
+        SCHEDULED("等待系统调度", "若长时间未开始，请检查系统下载管理器。"),
+        NETWORK("等待可用网络", "请检查系统流量限制，或切换网络。"),
+        WIFI("等待 Wi-Fi", "文件超过移动网络下载上限，请连接 Wi-Fi。"),
+        RETRY("等待自动重试", "若多次重试仍无进展，请检查网络和链接。"),
+        PAUSED("系统已暂停", "原因未知，请检查下载管理器和后台数据限制。");
+
+        final String title, advice;
+
+        Hold(String title, String advice) {
+            this.title = title;
+            this.advice = advice;
+        }
+    }
+
+    static Connection connection(boolean internet, boolean portal, boolean validated,
+                                 boolean roaming, boolean meteredCellular) {
+        if (portal) return Connection.LOGIN;
+        if (!internet) return Connection.LOCAL;
+        if (!validated) return Connection.UNVERIFIED;
+        if (roaming) return Connection.ROAMING;
+        return meteredCellular ? Connection.CELLULAR : Connection.ONLINE;
+    }
+
+    static Hold hold(Reason reason, Connection network, long total, long mobileLimit) {
+        // Honor specific system pause reasons. Connectivity is a hint only when
+        // the manager has not explained the wait or is itself awaiting a network.
+        if (reason == Reason.WIFI) return Hold.WIFI;
+        if (reason == Reason.RETRY) return Hold.RETRY;
+        if (reason == Reason.OTHER) return Hold.PAUSED;
+        switch (network) {
+            case OFFLINE: return Hold.OFFLINE;
+            case LOGIN: return Hold.LOGIN;
+            case LOCAL: return Hold.LOCAL;
+            case UNVERIFIED: return Hold.UNVERIFIED;
+            case ROAMING: return Hold.ROAMING;
+            case CELLULAR:
+                if (mobileLimit >= 0 && total > mobileLimit) return Hold.WIFI;
+                break;
+            case UNKNOWN: return reason == Reason.NETWORK ? Hold.NETWORK : Hold.UNKNOWN;
+            default: break;
+        }
+        return reason == Reason.NETWORK ? Hold.NETWORK : Hold.SCHEDULED;
+    }
+
+    static String progressText(long downloaded, long total, boolean waiting) {
+        if (waiting && downloaded <= 0) return total > 0 ? bytes(total) : "";
+        return bytes(downloaded) + (total > 0 ? " / " + bytes(total) : "");
+    }
+
     static int percent(long downloaded, long total) {
         if (total <= 0) return -1;
         return (int) Math.min(100, Math.max(0, downloaded) * 100.0 / total);
