@@ -1,0 +1,169 @@
+name: Paperwing platform checks
+
+on:
+  push:
+    branches: [test/paperwing-platforms]
+    paths:
+      - '.github/workflows/platforms-check.yml'
+      - 'src/**'
+      - 'mobile/**'
+      - 'browser/**'
+      - 'assets/**'
+      - 'vendor/**'
+      - 'Cargo.*'
+      - 'build.rs'
+      - 'packaging/**'
+      - 'tools/*.py'
+      - 'qa/*packages*.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: paperwing-test-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_RELEASE_STRIP: debuginfo
+
+jobs:
+  desktop:
+    name: Desktop ${{ matrix.system }} ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, system: linux, arch: x86_64}
+          - {runner: macos-15, system: macos, arch: aarch64}
+          - {runner: macos-15-intel, system: macos, arch: x86_64}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Linux desktop libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config make gcc g++ cmake ca-certificates curl git libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xkb-dev libxcb-randr0-dev libxcb-render0-dev libxcb-present-dev libx11-xcb-dev libvulkan-dev mesa-vulkan-drivers libwayland-dev libfontconfig1-dev libfreetype-dev libssl-dev libsqlite3-dev libzstd-dev libasound2-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libdbus-1-dev libclang-dev clang lld zlib1g-dev xvfb xauth xdotool fonts-noto-cjk scrot dbus-x11 unzip python3
+      - name: Compile and test native desktop client
+        run: |
+          rustc --version
+          cargo test --release --locked --bin paperwing
+          cargo build --release --locked --bin paperwing
+          target/release/paperwing --version
+          python3 -B -m unittest -v qa.desktop_packages qa.edge_store
+      - name: Archive Linux binaries
+        if: runner.os == 'Linux'
+        run: |
+          python3 tools/package_desktop.py --platform linux --arch x86_64 --binary target/release/paperwing
+          tar -xzf dist/*.tar.gz -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/Paperwing/paperwing" --version
+      - name: Archive and ad-hoc sign macOS app
+        if: runner.os == 'macOS'
+        run: |
+          python3 tools/package_desktop.py --platform macos --arch ${{ matrix.arch }} --binary target/release/paperwing --codesign
+          unzip -q 'dist/*.zip' -d "$RUNNER_TEMP/portable"
+          codesign --verify --strict --verbose=2 "$RUNNER_TEMP/portable/Paperwing.app"
+          "$RUNNER_TEMP/portable/Paperwing.app/Contents/MacOS/Paperwing" --version
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Paperwing-${{ matrix.system }}-${{ matrix.arch }}
+          path: dist/Paperwing-*
+          if-no-files-found: error
+          retention-days: 14
+
+  ios:
+    name: iPhone and iPad with Safari and Share extensions
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Generate Xcode project
+        working-directory: mobile/apple
+        run: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodebuild -version
+          xcodegen generate
+          python3 - <<'PY'
+          import json, os, subprocess
+          devices = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))["devices"]
+          ios = sorted((k for k in devices if ".iOS-" in k), reverse=True)
+          with open(os.environ["GITHUB_ENV"], "a") as out:
+              for title, key in [("iPhone", "PHONE"), ("iPad", "TABLET")]:
+                  udid = next(d["udid"] for k in ios for d in devices[k] if d["name"].startswith(title))
+                  print(f"{key}={udid}", file=out)
+          PY
+      - name: Run XCTest in the phone simulator
+        working-directory: mobile/apple
+        run: |
+          xcodebuild -quiet -project Paperwing.xcodeproj -scheme Paperwing -derivedDataPath "$RUNNER_TEMP/build" -destination "platform=iOS Simulator,id=$PHONE" -parallel-testing-enabled NO test
+      - name: Exercise simulator installs and extension delivery
+        working-directory: mobile/apple
+        run: |
+          built="$RUNNER_TEMP/build/Build/Products/Debug-iphonesimulator/Paperwing.app"
+          test -f "$built/PlugIns/PaperwingShare.appex/Info.plist"
+          test -f "$built/PlugIns/PaperwingSafari.appex/manifest.json"
+          mkdir -p ../../dist
+          for pair in "phone:$PHONE" "tablet:$TABLET"; do
+            kind=${pair%%:*}
+            id=${pair#*:}
+            xcrun simctl bootstatus "$id" -b
+            xcrun simctl install "$id" "$built"
+            xcrun simctl launch "$id" app.paperwing.mobile
+            sleep 3
+            xcrun simctl io "$id" screenshot "../../dist/$kind.png"
+            xcrun simctl openurl "$id" "paperwing://add?url=https%3A%2F%2Farekan556.github.io%2FPaperwing%2Fassets%2FPaperwing-film.mp4"
+            sleep 2
+            xcrun simctl io "$id" screenshot "../../dist/$kind-draft.png"
+            xcrun simctl shutdown "$id"
+          done
+          ditto -c -k --keepParent "$built" ../../dist/Paperwing-Simulator.zip
+          zip -rq ../../dist/Paperwing-Xcode.zip App Shared Tests SafariExtension ShareExtension WebExtension project.yml Paperwing.xcodeproj -x '*/xcuserdata/*'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Paperwing-Apple-Simulator
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  android-and-browsers:
+    name: Android APK and browser packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - run: |
+          node --test browser/tests/*.test.mjs
+          python3 -B qa/edge_store.py
+          python3 -B tools/package_edge.py dist/edge
+          python3 -B tools/package_mobile_extensions.py --check
+          python3 -B tools/package_mobile_extensions.py
+          python3 -B tools/android_preview.py --test-keys "$RUNNER_TEMP/debug"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Paperwing-Android-and-Browsers
+          path: |
+            dist/android/*.apk
+            dist/edge/*.zip
+            dist/mobile/*.zip
+          if-no-files-found: error
+          retention-days: 14
