@@ -177,6 +177,27 @@ public final class CoreTest {
         expect("1.2 GB", Core.bytes(1288490188L));
     }
 
+    private static void concurrentDrafts() {
+        String first = "我的草稿\nhttps://SITE.test:443/a.zip\nhttps://site.test/b.zip";
+        String next = "https://site.test/c.zip";
+        expect(first, Core.mergeIncoming(first, "https://site.test/a.zip#fragment"));
+        expect(first + "\n" + next, Core.mergeIncoming(first,
+                "https://site.test/b.zip\n" + next + "\n" + next));
+        expect(next, Core.mergeIncoming("", next));
+        expect("未写完\n" + next, Core.mergeIncoming("未写完", next));
+        expect(first + "\n" + next, Core.mergeIncoming(first + "\n", next));
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; i < 20; i++) text.append("https://x.test/").append(i).append('\n');
+        String full = text.toString();
+        expect(full, Core.mergeIncoming(full, "https://x.test/10"));
+        rejected(() -> Core.mergeIncoming(full, next), "full draft");
+        rejected(() -> Core.mergeIncoming(first, "not a link"), "invalid handoff");
+        rejected(() -> Core.mergeIncoming(first, next + "\nhttp://site.test/login"), "mixed handoff");
+        String max = new String(new char[Core.MAX_TEXT]).replace('\0', 'x');
+        rejected(() -> Core.mergeIncoming(max, next), "no room for a new line");
+        rejected(() -> Core.mergeIncoming(null, next), "oversized draft omitted from state");
+    }
+
     private static void privacy() {
         expect(false, Core.fromText("https://example.org/\nhttps://example.org/missing.zip").sensitive);
         expect(false, Core.fromText("https://example.org/?").sensitive);
@@ -186,6 +207,8 @@ public final class CoreTest {
         expect(true, Core.fromText("https://example.org/?%74oken=secret").sensitive);
         expect(true, Core.fromText("https://example.org/\nhttps://other.net/x?X-Amz-Signature=abc").sensitive);
         expect(true, Core.fromText("https://example.org/x?v=2&sig=abc").sensitive);
+        expect(true, Core.fromText("https://example.org/x?pwd=abc").sensitive);
+        expect(true, Core.fromText("https://example.org/file?passcode=abc").sensitive);
         expect(false, Core.stageName("Paperwing-film.mp4"));
         expect(false, Core.stageName("../pw-0123456789abcdef0123456789abcdef.part"));
         expect(false, Core.stageName("pw-0123456789abcdef0123456789abcdef.part.pdf"));
@@ -260,6 +283,7 @@ public final class CoreTest {
         links();
         envelopes();
         snippets();
+        concurrentDrafts();
         filenames();
         webpages();
         progress();

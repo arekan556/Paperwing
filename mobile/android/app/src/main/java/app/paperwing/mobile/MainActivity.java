@@ -105,7 +105,7 @@ public final class MainActivity extends Activity {
                 for (Core.Link link : Core.deepLinks(intent.getDataString())) {
                     append(links, link.url);
                 }
-                compose(links.toString(), true);
+                receiveLinks(links.toString());
             } else if (Intent.ACTION_SEND.equals(action) || Intent.ACTION_SEND_MULTIPLE.equals(action)) {
                 String type = intent.getType();
                 if (type == null || !"text/plain".equalsIgnoreCase(type.split(";", 2)[0].trim())) {
@@ -128,11 +128,34 @@ public final class MainActivity extends Activity {
                 // Drop share captions and invalid links; never forward implicit clip grants.
                 StringBuilder links = new StringBuilder();
                 for (Core.Link link : parsed.links) append(links, link.url);
-                compose(links.toString(), true);
+                receiveLinks(links.toString());
                 if (parsed.invalid > 0) toast("已忽略不支持的链接");
             }
         } catch (RuntimeException invalid) {
             toast("未接收链接，请分享 1 至 20 条有效的 HTTPS 文件直链");
+        }
+    }
+
+    private void receiveLinks(String incoming) {
+        if (draft == null || draft.submitting()) {
+            compose(incoming, true);
+            return;
+        }
+        Bundle saved = new Bundle();
+        draft.save(saved);
+        String original = saved.getString("draft");
+        try {
+            String combined = Core.mergeIncoming(original, incoming);
+            if (combined.equals(original)) {
+                toast("链接已在当前列表中，已保留原来的选择");
+                return;
+            }
+            // A replacement page invalidates any pending permission callback.
+            // Never start a revised group without another explicit confirmation.
+            compose(combined, saved.getBoolean("collapsed"), saved);
+            toast("已合并到当前列表，请核对后开始下载");
+        } catch (IllegalArgumentException full) {
+            toast("当前草稿已保留。请先处理这批链接，再分享新链接");
         }
     }
 
@@ -406,6 +429,9 @@ public final class MainActivity extends Activity {
     }
 
     void toast(String message) {
-        Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+        // System toasts on Android 8/9 can obscure the confirmation button.
+        // Keep its touch protection enabled and show draft feedback inline.
+        if (draft != null && !draft.submitting()) draft.inform(message);
+        else Toast.makeText(this, message, Toast.LENGTH_LONG).show();
     }
 }

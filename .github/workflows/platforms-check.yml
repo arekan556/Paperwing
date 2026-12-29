@@ -94,7 +94,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends build-essential pkg-config make gcc g++ cmake ca-certificates curl git libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xkb-dev libxcb-randr0-dev libxcb-render0-dev libxcb-present-dev libx11-xcb-dev libvulkan-dev mesa-vulkan-drivers libwayland-dev libfontconfig1-dev libfreetype-dev libssl-dev libsqlite3-dev libzstd-dev libasound2-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libdbus-1-dev libclang-dev clang lld zlib1g-dev xvfb xauth xdotool fonts-noto-cjk scrot dbus-x11 unzip python3
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config make gcc g++ cmake ca-certificates curl git libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xkb-dev libxcb-randr0-dev libxcb-render0-dev libxcb-present-dev libx11-xcb-dev libvulkan-dev mesa-vulkan-drivers libwayland-dev libfontconfig1-dev libfreetype-dev libssl-dev libsqlite3-dev libzstd-dev libasound2-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libdbus-1-dev libclang-dev clang lld zlib1g-dev xvfb xauth xdotool fonts-noto-cjk scrot dbus-x11 unzip python3 python3-pil
       - name: Compile and test native desktop client
         run: |
           rustc --version
@@ -109,7 +109,7 @@ jobs:
           tar -xzf dist/*.tar.gz -C "$RUNNER_TEMP"
           "$RUNNER_TEMP/Paperwing/paperwing" --version
           python3 -B qa/native_package.py "$RUNNER_TEMP/Paperwing/paperwing"
-          xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- python3 -B qa/linux_window.py "$RUNNER_TEMP/Paperwing/paperwing" dist/Paperwing-linux.png
+          xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- /usr/bin/python3 -B qa/linux_window.py "$RUNNER_TEMP/Paperwing/paperwing" dist/Paperwing-linux.png
       - name: Archive and ad-hoc sign macOS app
         if: runner.os == 'macOS'
         run: |

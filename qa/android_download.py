@@ -143,13 +143,17 @@ def completed(nodes, names):
 
 def exercise(device):
     before = device.names()
-    target = draft_link(time.time_ns() // 1_000_000)
+    version = time.time_ns() // 1_000_000
+    target = draft_link(version)
     device.shell("am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", target, "-p", APP)
     second, _ = device.wait(lambda nodes: draft(nodes, 2), "Expected two selected, unique samples")
     device.tap(second)
-    _, start = device.wait(lambda nodes: draft(nodes, 1), "Could not deselect the second sample")
+    device.wait(lambda nodes: draft(nodes, 1), "Could not deselect the second sample")
+    device.shell("am", "start", "-W", "-a", "android.intent.action.SEND", "-t", "text/plain",
+                 "--es", "android.intent.extra.TEXT", f"{SAMPLE}?v={version + 1}", "-p", APP)
+    _, start = device.wait(lambda nodes: draft(nodes, 1), "Repeat sharing changed the draft or selection")
     require(device.names() == before, "Sample files changed before confirmation")
-    print("Draft verified: 3 links, 2 selected by default, 1 confirmed", flush=True)
+    print("Draft verified: 3 links, 2 selected by default, 1 retained after another share", flush=True)
     device.tap(start)
     name = device.wait(lambda nodes: completed(nodes, device.names() - before),
                        "No new sample in a completed Paperwing row", seconds=150)

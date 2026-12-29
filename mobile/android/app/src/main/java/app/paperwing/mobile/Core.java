@@ -120,9 +120,28 @@ final class Core {
         return result;
     }
 
+    // Keep the original editor text and its link order intact. Saved checkbox
+    // indexes stay valid and an incoming duplicate cannot re-select a link.
+    static String mergeIncoming(String current, String incoming) {
+        Draft existing = fromText(current);
+        Draft extra = fromText(incoming);
+        require(!extra.links.isEmpty() && extra.invalid == 0);
+        Set<String> seen = new HashSet<>();
+        for (Link link : existing.links) seen.add(link.url);
+        StringBuilder merged = new StringBuilder(current);
+        for (Link link : extra.links) {
+            if (!seen.add(link.url)) continue;
+            require(seen.size() + existing.duplicates <= MAX_LINKS);
+            if (merged.length() > 0 && merged.charAt(merged.length() - 1) != '\n') merged.append('\n');
+            require(link.url.length() <= MAX_TEXT - merged.length());
+            merged.append(link.url);
+        }
+        return merged.toString();
+    }
+
     private static final Pattern PRIVATE_PARAMETER = Pattern.compile(
             "(?i)(?:.*[-_.])?(?:token|accessToken|key|apiKey|secret|auth|authorization|signature"
-                    + "|sig|session|sessionid|password|credential|ticket|code|bearer|cookie)");
+                    + "|sig|session|sessionid|password|pwd|passcode|credential|ticket|code|bearer|cookie)");
 
     private static boolean privateQuery(String url) {
         int query = url.indexOf('?');

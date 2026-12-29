@@ -30,7 +30,7 @@ final class DraftPage {
     private final Ui ui;
     private final LinearLayout choices;
     private final EditText input;
-    private final TextView summary, notice;
+    private final TextView summary, notice, feedback;
     private final Button start, select, edit;
     private final Set<String> omitted = new HashSet<>();
     private final Set<String> existing = new HashSet<>();
@@ -88,6 +88,10 @@ final class DraftPage {
         ui.add(sourceCard, input, 3);
         notice = ui.text("", 13, MUTED, false);
         ui.add(sourceCard, notice, 6);
+        feedback = ui.text("", 13, BLUE, false);
+        feedback.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        feedback.setVisibility(View.GONE);
+        ui.add(sourceCard, feedback, 6);
         ui.add(body, sourceCard, 12);
 
         LinearLayout tools2 = ui.box(true);
@@ -124,6 +128,7 @@ final class DraftPage {
             @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
             @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
             @Override public void afterTextChanged(Editable text) {
+                feedback.setVisibility(View.GONE);
                 pending = true;
                 ui.enabled(start, false);
                 select.setEnabled(false);
@@ -166,6 +171,15 @@ final class DraftPage {
 
     void sync() {
         if (readExisting() && !pending && !busy) preview();
+    }
+
+    boolean submitting() {
+        return busy;
+    }
+
+    void inform(String message) {
+        feedback.setText(message);
+        feedback.setVisibility(View.VISIBLE);
     }
 
     void busy(boolean value) {
@@ -233,12 +247,12 @@ final class DraftPage {
             if (draft.invalid > 0) messages.add("已忽略 " + draft.invalid + " 条无效链接");
             if (draft.duplicates > 0) messages.add("已合并 " + draft.duplicates + " 条重复链接");
             if (blocked > 0) messages.add(blocked + " 项已在任务列表中");
+            if (draft.sensitive && input.getVisibility() == View.GONE) {
+                messages.add("已隐藏链接参数，可点“编辑链接”查看。");
+            }
             if (draft.links.isEmpty() && input.length() > 0) {
                 error = true;
                 hint = "没有找到有效的 HTTPS 文件直链。";
-            } else if (messages.isEmpty()) {
-                hint = draft.sensitive && input.getVisibility() == View.GONE
-                        ? "已隐藏链接参数，可点“编辑链接”查看。" : "";
             } else {
                 hint = String.join(" · ", messages);
             }

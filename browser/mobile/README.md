@@ -14,6 +14,8 @@
 
 在 Android 15 模拟器的 Mozilla GeckoView 示例浏览器中，扩展能列出网页资源，已验证选中两项后复制到 Paperwing 并完成下载。该环境中直接唤起应用没有成功。正式版 Firefox 和手机 Edge 的表现还需要独立验证。
 
+若 Android 上的 Firefox 没有打开应用，可查看 **设置 → 在应用中打开链接**。[Mozilla 的说明](https://support.mozilla.org/en-US/kb/set-firefox-android-open-links-native-apps)介绍了逐次询问选项。浏览器可能另行限制扩展弹窗，使用复制或分享无需更改此设置。
+
 ## 权限与隐私
 
 - 打开弹窗或点 **刷新** 时，扩展用 `activeTab` 和 `scripting` 读取当前 HTTPS 页主框架里的文件链接与媒体地址。页面内容不会被改写。不读取 Cookie、登录态或剪贴板，不监听后台请求，不预先访问文件服务器，不保存浏览记录。

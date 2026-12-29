@@ -39,6 +39,8 @@ Choose a public HTTPS link that returns a file without signing in. A small PDF w
 
 Check the domains and filenames, then select the files you want. **Transfers begin only when you tap 开始下载 (Start download).** Paperwing merges duplicate links in a batch and skips links already downloading. Android also skips links still listed as completed. If a filename already exists, Paperwing gives the new file a different name.
 
+On Android, sharing again while reviewing a batch appends new links and preserves unchecked items. If the combined batch would exceed the limit, the original draft remains intact. Finish it before sharing the rest. On iPhone and iPad, later shares appear as separate drafts under **待确认** (Pending).
+
 Tap **打开** (Open) under **已完成** (Completed) to view a file. Removing a record from Paperwing keeps the saved file.
 
 | Device | Storage |
