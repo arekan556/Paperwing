@@ -152,6 +152,9 @@ class Sidebar(Probe):
         time.sleep(3.1)  # Wait for the admission notification to clear the toolbar.
         self.click(self.w - 113, 92)
         self.click(self.w - 131, 202)  # Sort by filename.
+        # The menu can still cover the first row while its last frame is on screen.
+        wait_for(lambda: not self.missing_row_icons(self.capture_frame("after-sort")),
+                 "the sorted first row is unobstructed", timeout=5)
         self.row_click("primary")
         self.wait(NAMES[0], "complete")
         self.baseline = {**paused, NAMES[0]: "complete"}
@@ -355,6 +358,20 @@ class Sidebar(Probe):
         self.check(ok, "missing Trash restore controls")
         return ok
 
+    def confirm_archive(self):
+        # Wait for the animated sheet to expose the target before sending a single click.
+        x, y = self.w / 2 + 130, self.hgt / 2 + 84
+
+        def button_ready():
+            image = self.capture_frame("archive-confirmation")
+            sample = self.area(image, x - 18, y - 10, x + 18, y + 10)
+            ink = sum(n for n, (r, g, b) in sample.getcolors(sample.width * sample.height)
+                      if r > 155 and r > g + 58 and r > b + 41)
+            return ink > sample.width * sample.height * 0.45
+
+        wait_for(button_ready, "archive confirmation at the expected position", timeout=5)
+        self.click(x, y)
+
     def archive(self):
         # Only remove the private paused fixture. Never send a permanent delete.
         if "other" not in self.rows:
@@ -374,7 +391,7 @@ class Sidebar(Probe):
         if self.highlights(other) != ["other"]:
             return
         self.row_click("delete")
-        self.click(self.w / 2 + 130, self.hgt / 2 + 84)
+        self.confirm_archive()
         self.wait(NAMES[-1], "removed")
         assert self.read() == {**self.baseline, NAMES[-1]: "removed"}
         deleted = self.shot("after-delete")
@@ -421,7 +438,7 @@ class Sidebar(Probe):
         if self.highlights(selected) != ["all"] or self.failures:
             return
         self.key(0x2e)
-        self.click(self.w / 2 + 130, self.hgt / 2 + 84)
+        self.confirm_archive()
         removed = dict.fromkeys(FILES, "removed")
         wait_for(lambda: self.read() == removed, "all 16 tasks moved to Trash")
         previous = self.rows

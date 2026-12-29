@@ -94,8 +94,10 @@ class PurgeClient(EdgeCases):
 
     def sort_trash(self):
         self.tab("trash")
+        self.wait_for_trash()
         self.click(self.w - 113, 92)
         self.click(self.w - 131, 202)  # Ascending filename, even with tied timestamps.
+        self.wait_for_trash()
 
     def checkbox(self, label):
         # Locate the blue check inside the body. The footer moves when the
@@ -117,6 +119,14 @@ class PurgeClient(EdgeCases):
         xs, ys = zip(*blue)
         return (self.w / 2 - 204 + (min(xs) + max(xs)) / (2 * self.dpi),
                 self.hgt / 2 - 78 + (min(ys) + max(ys)) / (2 * self.dpi))
+
+    def wait_for_trash(self):
+        # Cancellation leaves the database unchanged even during the exit
+        # animation. Wait for the controls without repeating the delete action.
+        def ready():
+            with Image.open(self.photo("visible-trash")) as frame:
+                return not self.missing_row_icons(frame, trash=True)
+        wait_for(ready, "unobstructed Trash controls", timeout=8)
 
     def purge(self, label, *, keep=False, cancel=False, all_rows=False):
         if all_rows:
@@ -224,6 +234,7 @@ def exercise(app, server):
     app.expect_error("batch", rows)
     intact()  # A later conflict must protect even the first, valid output.
     app.purge("cancel", keep=True, cancel=True)
+    app.wait_for_trash()
     assert app.history() == rows
     intact()
     app.purge("default")
