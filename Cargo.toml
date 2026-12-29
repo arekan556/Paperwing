@@ -83,3 +83,5 @@ aws-lc-sys = { version = "0.48", features = ["prebuilt-nasm"] }
 gpui = { path = "vendor/gpui" }
 # Same Windows uTP transport as the MDM build. See vendor/rqbit/PEREGRINE.md.
 librqbit-utp = { path = "vendor/librqbit-utp" }
+# zed-async-tar pins xattr 0.2. Linux uses ENODATA for missing attributes.
+xattr = { path = "vendor/xattr" }
