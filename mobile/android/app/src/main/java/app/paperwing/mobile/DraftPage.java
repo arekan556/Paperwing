@@ -99,7 +99,7 @@ final class DraftPage {
         choices = ui.box(false);
         ui.glass(choices);
         ui.add(body, choices, 0);
-        ui.add(body, ui.text("请核对来源。确认后由系统下载，可能使用移动数据。", 13, MUTED, false), 12);
+        ui.add(body, ui.text("请核对来源。下载可能使用移动数据。保存时需额外预留一份文件的空间，完成后会清理临时副本。", 13, MUTED, false), 12);
         LinearLayout footer = ui.box(false);
         footer.setPadding(ui.dp(18), ui.dp(8), ui.dp(18), ui.dp(16));
         start = ui.primary(R.drawable.ic_save, "开始下载", v -> {
@@ -237,7 +237,8 @@ final class DraftPage {
                 error = true;
                 hint = "没有找到有效的 HTTPS 文件直链。";
             } else if (messages.isEmpty()) {
-                hint = input.getVisibility() == View.GONE ? "已隐藏链接参数，可点“编辑链接”查看。" : "";
+                hint = draft.sensitive && input.getVisibility() == View.GONE
+                        ? "已隐藏链接参数，可点“编辑链接”查看。" : "";
             } else {
                 hint = String.join(" · ", messages);
             }

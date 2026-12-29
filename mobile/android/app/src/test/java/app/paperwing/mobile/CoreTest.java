@@ -1,6 +1,14 @@
 package app.paperwing.mobile;
 
+import java.io.BufferedInputStream;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.EOFException;
+import java.io.IOException;
+import java.io.InterruptedIOException;
+
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 
@@ -165,13 +173,62 @@ public final class CoreTest {
         expect("1.2 GB", Core.bytes(1288490188L));
     }
 
-    public static void main(String[] args) {
+    private static void privacy() {
+        expect(false, Core.fromText("https://example.org/\nhttps://example.org/missing.zip").sensitive);
+        expect(false, Core.fromText("https://example.org/?").sensitive);
+        expect(false, Core.fromText("https://example.org/?v=2").sensitive);
+        expect(false, Core.fromText("https://example.org/?token=").sensitive);
+        expect(false, Core.fromText("https://example.org/#?token=secret").sensitive);
+        expect(true, Core.fromText("https://example.org/?%74oken=secret").sensitive);
+        expect(true, Core.fromText("https://example.org/\nhttps://other.net/x?X-Amz-Signature=abc").sensitive);
+        expect(true, Core.fromText("https://example.org/x?v=2&sig=abc").sensitive);
+        expect(false, Core.stageName("Paperwing-film.mp4"));
+        expect(false, Core.stageName("../pw-0123456789abcdef0123456789abcdef.part"));
+        expect(false, Core.stageName("pw-0123456789abcdef0123456789abcdef.part.pdf"));
+        expect(true, Core.stageName("pw-0123456789abcdef0123456789abcdef.part"));
+    }
+
+    private static void publish() throws IOException {
+        byte[] source = new byte[3 * 1024 * 1024 + 13];
+        for (int i = 0; i < source.length; i++) source[i] = (byte) (i * 43 + 17);
+        BufferedInputStream input = new BufferedInputStream(new ByteArrayInputStream(source));
+        expect(false, Core.webpage(null, input));
+        ByteArrayOutputStream dest = new ByteArrayOutputStream();
+        long[] bytes = {0};
+        Core.copy(input, dest, source.length, () -> false, written -> bytes[0] = written);
+        expect(true, Arrays.equals(source, dest.toByteArray()));
+        expect((long) source.length, bytes[0]);
+        byte[] html = "<html>Please log in</html>".getBytes(StandardCharsets.UTF_8);
+        expect(true, Core.webpage("image/jpeg",
+                new BufferedInputStream(new ByteArrayInputStream(html))));
+        for (long expected : new long[]{source.length - 1, source.length + 1, 1L << 33}) {
+            try {
+                Core.copy(new ByteArrayInputStream(source), new ByteArrayOutputStream(), expected,
+                        () -> false, written -> {});
+                throw new AssertionError("Accepted wrong size: " + expected);
+            } catch (EOFException correct) {
+                checks++;
+            }
+        }
+        dest.reset();
+        try {
+            Core.copy(new ByteArrayInputStream(source), dest, source.length,
+                    () -> dest.size() > 0, written -> {});
+            throw new AssertionError("Ignored cancellation");
+        } catch (InterruptedIOException correct) {
+            expect(true, dest.size() > 0 && dest.size() < source.length);
+        }
+    }
+
+    public static void main(String[] args) throws IOException {
         links();
         envelopes();
         snippets();
         filenames();
         webpages();
         progress();
+        privacy();
+        publish();
         System.out.println("OK  " + checks + " Paperwing core checks");
     }
 }

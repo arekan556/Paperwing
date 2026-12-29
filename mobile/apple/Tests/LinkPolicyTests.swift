@@ -59,6 +59,31 @@ final class LinkPolicyTests: XCTestCase {
         XCTAssertThrowsError(try LinkPolicy.fromNativeMessage(["op": "draft", "urls": [file], "start": true] as [String: Any]))
     }
 
+    func testSafariRejectsPrivateAuthoritiesCredentialsAndUnrecognizedQueryValues() throws {
+        let bad = [
+            "https://127.0.0.1/a.pdf", "https://[::1]/a.pdf", "https://0x7f.0x0.0x0.0x1/a.pdf",
+            "https://files/a.pdf", "https://host.home/a.pdf", "https://host.local/a.pdf",
+            "https://host.internal/a.pdf", "https://example.org./a.pdf", "https://example.org/a%5Cb.pdf",
+            file + "?token=abc", file + "?dl=1&DL=0", file + "?raw=2", file + "?filename=../x.zip",
+            file + "?version=1.2&", file + "?file=x.pdf&filename=y.pdf", file + "?v=2&&dl=1",
+            file + "?filename=.hidden.png", file + "?download=1&raw=1&dl=0&v=1&version=2&lang=zh"
+        ]
+        for item in bad {
+            XCTAssertThrowsError(try LinkPolicy.safariBatch([file, item]), "Unexpectedly accepted \(item)")
+        }
+        XCTAssertEqual(try LinkPolicy.fromText(file + "?token=abc").count, 1)
+        XCTAssertThrowsError(try LinkPolicy.safariBatch(Array(repeating: file, count: 21)))
+        XCTAssertEqual(try LinkPolicy.safariBatch(Array(repeating: file, count: 20)).count, 1)
+    }
+
+    func testSafariAcceptsPublicFlagsAndDisplaysNonDefaultPort() throws {
+        let urls = try LinkPolicy.safariBatch([
+            "https://files.example.org:8443/content?filename=Book+2.pdf&v=1.2.3&lang=zh-Hans",
+            file + "?download=1&raw=false&dl=true", file + "?file=archive.zip.001"
+        ])
+        XCTAssertEqual(urls.map(\.displayAuthority), ["files.example.org:8443", "downloads.example.org", "downloads.example.org"])
+    }
+
     func testRepeatedEncodedRouteParametersDecodeExactlyOnce() throws {
         let raw = "paperwing://add?url=https%3A%2F%2Fone.test%2Ff%3Fv%3Dx%252Fy%26b%3DA%2BB" +
             "&url=https%3A%2F%2Ftwo.test%2Fz"

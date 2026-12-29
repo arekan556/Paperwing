@@ -339,12 +339,16 @@ public final class MainActivity extends Activity {
     }
 
     void act(Downloads.Task task) {
-        if (task.active()) {
+        if (task.legacyTransfer()) {
+            folder();
+        } else if (task.active()) {
+            if (!task.canCancel()) return;
+            String cancel = task.state == Downloads.SAVING ? "取消保存" : "取消下载";
             new AlertDialog.Builder(this)
-                    .setTitle("取消下载？")
-                    .setMessage(task.name + "\n\n系统会删除本次下载的数据，稍后可重新下载。")
-                    .setNegativeButton("继续下载", null)
-                    .setPositiveButton("取消下载", (d, i) ->
+                    .setTitle(cancel + "？")
+                    .setMessage(task.name + "\n\n将清理本次任务的临时数据，稍后可重新下载。")
+                    .setNegativeButton("继续", null)
+                    .setPositiveButton(cancel, (d, i) ->
                             operation(() -> downloads.cancel(task.id), this::toast, () -> {})).show();
         } else if (task.complete()) {
             operation(() -> downloads.open(task.id), intent -> {
@@ -385,7 +389,7 @@ public final class MainActivity extends Activity {
         new AlertDialog.Builder(this)
                 .setTitle("Paperwing")
                 .setMessage("粘贴 HTTPS 文件直链，或在浏览器中点“分享”并选择 Paperwing。每次最多 20 条。"
-                        + "\n\n下载由 Android 在后台执行。文件保存在“下载 / Paperwing”，同名文件会自动改名。"
+                        + "\n\nAndroid 在后台下载。应用会先检查文件，再保存到“下载 / Paperwing”。保存时需要一份额外空间，完成后自动清理临时文件。同名文件会自动改名。"
                         + "\n\n无需登录。应用只在你点“粘贴”时读取剪贴板。链接仅用于本机任务与系统下载管理器，"
                         + "请勿分享包含私人参数的截图。移除应用记录会保留文件和系统下载记录。")
                 .setPositiveButton("知道了", null).show();

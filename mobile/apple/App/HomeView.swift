@@ -59,7 +59,8 @@ struct HomeView: View {
     @EnvironmentObject private var inbox: Inbox
     @Environment(\.dynamicTypeSize) private var textSize
     @State private var filter = TaskFilter.all
-    @State private var preview: URL?
+    @State private var preview: DownloadExport?
+    @State private var sharing: DownloadExport?
     @State private var discard: Draft?
 
     var body: some View {
@@ -114,7 +115,10 @@ struct HomeView: View {
                 filter = .all
             }
         }
-        .quickLookPreview($preview)
+        .sheet(item: $sharing) { file in
+            ShareFile(file: file)
+        }
+        .quickLookPreview(Binding(get: { preview?.url }, set: { if $0 == nil { preview = nil } }))
         .confirmationDialog("丢弃这批草稿？", isPresented: Binding(
             get: { discard != nil }, set: { if !$0 { discard = nil } }
         ), titleVisibility: .visible, presenting: discard) { draft in
@@ -191,7 +195,7 @@ struct HomeView: View {
                     Button { inbox.review(draft) } label: {
                         VStack(alignment: .leading, spacing: 5) {
                             Text("\(draft.source.rawValue) · \(draft.links.count) 条链接").font(.headline)
-                            Text(verbatim: draft.links.first?.host ?? "").foregroundStyle(.secondary)
+                            Text(verbatim: draft.links.first?.displayAuthority ?? "").foregroundStyle(.secondary)
                                 .font(.caption).lineLimit(2)
                         }
                         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -242,7 +246,7 @@ struct HomeView: View {
                 Text("这里还没有\(filter.rawValue)的任务。").foregroundStyle(.secondary).glassCard()
             }
             ForEach(items) { record in
-                DownloadCard(record: record, preview: $preview)
+                DownloadCard(record: record, preview: $preview, sharing: $sharing)
             }
         }
     }
@@ -252,7 +256,8 @@ private struct DownloadCard: View {
     @EnvironmentObject private var downloads: DownloadQueue
     @EnvironmentObject private var inbox: Inbox
     let record: DownloadRecord
-    @Binding var preview: URL?
+    @Binding var preview: DownloadExport?
+    @Binding var sharing: DownloadExport?
 
     private var countText: String {
         let received = ByteCountFormatter.string(fromByteCount: record.bytes, countStyle: .file)
@@ -269,7 +274,7 @@ private struct DownloadCard: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(verbatim: record.title).font(.headline).lineLimit(3)
                         .truncationMode(.middle)
-                    Text(verbatim: record.source.host ?? "").font(.caption).foregroundStyle(.secondary)
+                    Text(verbatim: record.source.displayAuthority).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
                 if record.state != .running {
@@ -307,13 +312,9 @@ private struct DownloadCard: View {
         case .running:
             Button("取消下载", role: .destructive) { downloads.cancel(record) }
         case .finished:
-            if let file = downloads.file(for: record) {
-                ViewThatFits(in: .horizontal) {
-                    HStack { fileActions(file).fixedSize() }
-                    VStack(alignment: .leading) { fileActions(file) }
-                }
-            } else {
-                Button("重新检查文件") { downloads.connect() }
+            ViewThatFits(in: .horizontal) {
+                HStack { fileActions.fixedSize() }
+                VStack(alignment: .leading) { fileActions }
             }
         case .failed, .cancelled, .interrupted:
             Button {
@@ -324,8 +325,22 @@ private struct DownloadCard: View {
         }
     }
 
-    @ViewBuilder private func fileActions(_ file: URL) -> some View {
-        Button { preview = file } label: { Label("打开", systemImage: "doc") }
-        ShareLink(item: file) { Label("分享", systemImage: "square.and.arrow.up") }
+    @ViewBuilder private var fileActions: some View {
+        Button {
+            do { preview = try downloads.export(record) } catch { inbox.notice = error.localizedDescription }
+        } label: { Label("打开", systemImage: "doc") }
+        Button {
+            do { sharing = try downloads.export(record) } catch { inbox.notice = error.localizedDescription }
+        } label: { Label("分享", systemImage: "square.and.arrow.up") }
     }
+}
+
+private struct ShareFile: UIViewControllerRepresentable {
+    let file: DownloadExport
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [file.url], applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }

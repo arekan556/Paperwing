@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import UIKit
 
 // UI actions and all session delegate callbacks use the main queue. The system owns the transfer.
 final class DownloadQueue: NSObject, ObservableObject, URLSessionDownloadDelegate, @unchecked Sendable {
@@ -10,12 +11,13 @@ final class DownloadQueue: NSObject, ObservableObject, URLSessionDownloadDelegat
     @Published private(set) var warning: String?
     private let journal: DownloadJournal
     private let files: DownloadFiles
+    private let pending: PendingDownloads
     private var writable = true
     private var active: [UUID: URLSessionDownloadTask] = [:]
     private var lastUpdate: [UUID: Date] = [:]
     private var lastSave = Date.distantPast
     private var restoring = false
-    private var completionHandler: (() -> Void)?
+    private var completionHandlers: [() -> Void] = []
 
     private lazy var session: URLSession = {
         let config = URLSessionConfiguration.background(withIdentifier: Self.sessionID)
@@ -34,8 +36,16 @@ final class DownloadQueue: NSObject, ObservableObject, URLSessionDownloadDelegat
         let support = manager.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         journal = DownloadJournal(location: support.appendingPathComponent("Paperwing/Transfers.json"))
         files = DownloadFiles(directory: manager.urls(for: .documentDirectory, in: .userDomainMask)[0])
+        pending = PendingDownloads(directory: support.appendingPathComponent("PaperwingPending", isDirectory: true))
         super.init()
+        NotificationCenter.default.addObserver(self, selector: #selector(protectedDataAvailable(_:)),
+                                               name: UIApplication.protectedDataDidBecomeAvailableNotification,
+                                               object: nil)
         restoreJournal()
+    }
+
+    @objc private func protectedDataAvailable(_ notification: Notification) {
+        DispatchQueue.main.async { [weak self] in self?.connect() }
     }
 
     private func restoreJournal() {
@@ -46,30 +56,42 @@ final class DownloadQueue: NSObject, ObservableObject, URLSessionDownloadDelegat
             warning = result.archive == nil ? nil : "已备份损坏的下载记录。你仍可在「文件」中查看之前下载的文件。"
         } catch {
             writable = false
-            warning = "无法读取下载记录。请解锁设备，检查存储空间后重新打开 Paperwing。"
+            warning = "暂时无法读取下载记录。解锁设备后会自动重试，也可以下拉刷新。"
         }
     }
 
     func handleBackgroundEvents(_ handler: @escaping () -> Void) {
-        completionHandler = handler
+        completionHandlers.append(handler)
         connect(checkFiles: false)
     }
 
     func connect(checkFiles: Bool = true) {
+        // Reattach even when iOS hasn't made the journal available yet. Acknowledge only
+        // after URLSession has delivered its callbacks and their temporary files are safe.
+        let background = session
         if !writable { restoreJournal() }
-        guard !restoring, writable else {
-            if !writable { finishBackgroundEvents() }
+        guard !restoring, writable else { return }
+        do {
+            try recoverPending()
+        } catch {
+            warning = "暂时无法读取待处理的下载，解锁设备后会重试。"
             return
         }
         restoring = true
+        let started = Date()
         let snapshot = Set(records.filter { $0.state == .running }.map(\.attempt))
-        session.getAllTasks { [weak self] tasks in
+        background.getAllTasks { [weak self] tasks in
             DispatchQueue.main.async {
                 guard let self else { return }
                 var missing = snapshot
                 for case let task as URLSessionDownloadTask in tasks {
+                    guard task.state == .running || task.state == .suspended else { continue }
                     guard let index = self.index(for: task) else {
-                        task.cancel()
+                        // An unknown task may outlive unavailable or damaged state. Only stop it
+                        // when this exact attempt was explicitly cancelled by the user.
+                        if self.records.contains(where: {
+                            $0.state == .cancelled && $0.attempt.uuidString == task.taskDescription
+                        }) { task.cancel() }
                         continue
                     }
                     let attempt = self.records[index].attempt
@@ -79,6 +101,12 @@ final class DownloadQueue: NSObject, ObservableObject, URLSessionDownloadDelegat
                     self.records[index].failure = nil
                     self.updateCounts(index, bytes: task.countOfBytesReceived, total: task.countOfBytesExpectedToReceive)
                     if task.state == .suspended { task.resume() }
+                }
+                // Drop cached tasks missing from the system's snapshot, unless they have
+                // produced fresh progress since the request. New attempts have different UUIDs.
+                for attempt in missing where (self.lastUpdate[attempt] ?? .distantPast) <= started {
+                    self.active[attempt] = nil
+                    self.lastUpdate[attempt] = nil
                 }
                 self.restoring = false
                 if checkFiles { self.markMissingFiles() }
@@ -90,10 +118,15 @@ final class DownloadQueue: NSObject, ObservableObject, URLSessionDownloadDelegat
     private func markMissingFiles() {
         var changed = false
         for index in records.indices where records[index].state == .finished {
-            if files.existing(records[index].savedName) == nil {
+            do {
+                _ = try files.verified(records[index])
+            } catch let issue as DownloadIssue where [DownloadIssue.missing, .replaced, .unverified].contains(issue) {
                 records[index].state = .failed
-                records[index].failure = DownloadIssue.missing.localizedDescription
+                records[index].failure = issue.localizedDescription
                 changed = true
+            } catch {
+                // Locked or temporarily unavailable files do not permanently fail a completed task.
+                continue
             }
         }
         if changed { persist() }
@@ -190,8 +223,18 @@ final class DownloadQueue: NSObject, ObservableObject, URLSessionDownloadDelegat
         persist()
     }
 
-    func file(for record: DownloadRecord) -> URL? {
-        record.state == .finished ? files.existing(record.savedName) : nil
+    func export(_ record: DownloadRecord) throws -> DownloadExport {
+        guard let current = records.first(where: { $0.attempt == record.attempt && $0.state == .finished }) else {
+            throw DownloadIssue.missing
+        }
+        do {
+            return try files.export(current)
+        } catch let issue as DownloadIssue {
+            markMissingFiles()
+            throw issue
+        } catch {
+            throw DownloadIssue.unavailable
+        }
     }
 
     private func index(for task: URLSessionTask) -> Int? {
@@ -242,21 +285,62 @@ final class DownloadQueue: NSObject, ObservableObject, URLSessionDownloadDelegat
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        guard writable else {
+            stage(downloadTask, temporary: location)
+            return
+        }
         guard let index = index(for: downloadTask) else { return }
         do {
             let file = try files.save(temporary: location, response: downloadTask.response)
-            records[index].savedName = file.lastPathComponent
-            let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize
-            let count = size.map { Int64($0) } ?? downloadTask.countOfBytesReceived
-            updateCounts(index, bytes: count, total: count)
-            finish(index, failure: nil)
+            try complete(index, file: file)
         } catch {
             finish(index, failure: (error as? DownloadIssue)?.localizedDescription ?? DownloadIssue.save.localizedDescription)
         }
     }
 
+    private func complete(_ index: Int, file: URL) throws {
+        let identity = try DownloadFiles.identity(at: file)
+        records[index].savedName = file.lastPathComponent
+        records[index].savedIdentity = identity
+        updateCounts(index, bytes: identity.size, total: identity.size)
+        finish(index, failure: nil)
+    }
+
+    private func stage(_ task: URLSessionTask, temporary: URL? = nil, failure: String? = nil) {
+        do {
+            try pending.stage(description: task.taskDescription, identifier: task.taskIdentifier,
+                              original: task.originalRequest?.url, temporary: temporary,
+                              response: task.response, failure: failure)
+        } catch {
+            warning = "无法暂存后台下载。请解锁设备，检查剩余空间后重试。"
+        }
+    }
+
+    private func recoverPending() throws {
+        for receipt in try pending.receipts() {
+            guard let index = records.firstIndex(where: receipt.matches) else {
+                // A cancelled or superseded attempt cannot publish a previously staged body.
+                pending.discard(receipt)
+                continue
+            }
+            if let metadata = receipt.metadata {
+                do {
+                    let file = try files.save(temporary: pending.body(for: receipt), metadata: metadata)
+                    try complete(index, file: file)
+                } catch let issue as DownloadIssue where issue != .unavailable {
+                    finish(index, failure: issue.localizedDescription)
+                } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+                    finish(index, failure: DownloadIssue.interrupted.localizedDescription)
+                }
+            } else {
+                finish(index, failure: receipt.failure ?? DownloadIssue.response.localizedDescription)
+            }
+            pending.discard(receipt)
+        }
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard let index = index(for: task) else { return }
+        guard error != nil else { return }
         // Successful file callbacks have already transitioned to .finished. Avoid exposing signed URLs in errors.
         let text: String
         switch (error as? URLError)?.code {
@@ -269,16 +353,16 @@ final class DownloadQueue: NSObject, ObservableObject, URLSessionDownloadDelegat
         default:
             text = "无法获取文件，请检查直链和网络后重试。"
         }
-        finish(index, failure: text)
+        guard writable else {
+            stage(task, failure: text)
+            return
+        }
+        if let index = index(for: task) { finish(index, failure: text) }
     }
 
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
-        finishBackgroundEvents()
-    }
-
-    private func finishBackgroundEvents() {
-        let completion = completionHandler
-        completionHandler = nil
-        completion?()
+        let handlers = completionHandlers
+        completionHandlers.removeAll()
+        handlers.forEach { $0() }
     }
 }

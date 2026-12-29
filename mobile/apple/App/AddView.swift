@@ -108,7 +108,11 @@ struct AddView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("\(draft?.source.rawValue ?? "粘贴") · \(links.count) 条链接")
                 .font(.headline).accessibilityAddTraits(.isHeader)
-            Text(draft == nil ? "请核对来源，只勾选你信任的链接。" : "请核对来源。开始下载后会移除整批草稿，未勾选的链接不会下载。")
+            if draft != nil {
+                Text("开始下载后会移除整批草稿，未勾选的链接不会下载。")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+            Text("下载时可能跳转到其他站点。请核对域名和端口，只下载你信任的文件。")
                 .font(.subheadline).foregroundStyle(.secondary)
             if !available.isEmpty {
                 let all = accepted.count == available.count
@@ -179,7 +183,7 @@ private struct LinkChoice: View {
         VStack(alignment: .leading, spacing: 8) {
             Toggle(isOn: $checked) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(verbatim: link.host ?? "").font(.headline)
+                    Text(verbatim: link.displayAuthority).font(.headline)
                     Text(verbatim: DownloadFiles.safeName(link.lastPathComponent))
                         .font(.subheadline).foregroundStyle(.secondary)
                     if running { Text("正在下载，已跳过").font(.caption) }

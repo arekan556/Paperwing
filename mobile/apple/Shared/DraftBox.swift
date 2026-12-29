@@ -41,6 +41,13 @@ struct DraftBox {
         directory.appendingPathComponent(id.uuidString).appendingPathExtension("json")
     }
 
+    private func validate(_ urls: [URL], from source: Draft.Source) throws -> [URL] {
+        let raw = urls.map(\.absoluteString)
+        if source == .safari { return try LinkPolicy.safariBatch(raw) }
+        if source == .route, urls.count > LinkPolicy.maxRouteCount { throw ImportError.invalidRoute }
+        return try LinkPolicy.batch(raw)
+    }
+
     private func files() throws -> [URL] {
         let manager = FileManager.default
         try manager.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -56,7 +63,7 @@ struct DraftBox {
 
     @discardableResult
     func save(_ urls: [URL], from source: Draft.Source) throws -> Draft {
-        let links = try LinkPolicy.batch(urls.map(\.absoluteString))
+        let links = try validate(urls, from: source)
         // Unreadable, malformed or oversized files do not consume all available draft slots.
         if try files().count >= Self.capacity, try read().count >= Self.capacity { throw ImportError.full }
         let draft = Draft(source: source, links: links)
@@ -75,7 +82,7 @@ struct DraftBox {
                   let data = try? Data(contentsOf: url),
                   let draft = try? decoder.decode(Draft.self, from: data),
                   draft.id.uuidString == url.deletingPathExtension().lastPathComponent,
-                  let links = try? LinkPolicy.batch(draft.links.map(\.absoluteString)), links == draft.links else {
+                  let links = try? validate(draft.links, from: draft.source), links == draft.links else {
                 return nil
             }
             return draft

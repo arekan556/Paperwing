@@ -1,7 +1,7 @@
 import Foundation
 
 enum DownloadIssue: LocalizedError, Equatable {
-    case response, http(Int), webPage, partial, storage, save, duplicate, missing, interrupted
+    case response, http(Int), webPage, partial, storage, save, duplicate, missing, replaced, unverified, unavailable, interrupted
 
     var errorDescription: String? {
         switch self {
@@ -13,6 +13,9 @@ enum DownloadIssue: LocalizedError, Equatable {
         case .save: return "无法保存文件。请检查设备空间后重试。"
         case .duplicate: return "所选链接已在下载中。"
         case .missing: return "在「文件」中没有找到此文件，可能已被移动或删除。"
+        case .replaced: return "原文件已更改或被替换。请在「文件」中核对当前内容，或重新下载。"
+        case .unverified: return "旧记录无法确认文件身份。请在「文件」中核对，或重新下载。"
+        case .unavailable: return "文件暂时无法访问，请解锁设备后重试。"
         case .interrupted: return "系统已停止这次传输，点「重试」重新下载。"
         }
     }
@@ -20,6 +23,18 @@ enum DownloadIssue: LocalizedError, Equatable {
 
 struct DownloadFiles {
     let directory: URL
+
+    struct Identity: Codable, Equatable {
+        let number: UInt64
+        let created: Date
+        let modified: Date
+        let size: Int64
+    }
+
+    struct Metadata: Codable {
+        let name: String
+        let length: UInt64?
+    }
 
     static func validLeaf(_ name: String) -> Bool {
         !name.isEmpty && !name.hasPrefix(".") && !name.contains("/") && !name.contains("\\") &&
@@ -63,7 +78,7 @@ struct DownloadFiles {
                           options: .regularExpression) != nil
     }
 
-    private static func validate(_ response: URLResponse?, body: URL) throws -> HTTPURLResponse {
+    static func metadata(_ response: URLResponse?) throws -> Metadata {
         guard let http = response as? HTTPURLResponse, let url = http.url,
               (try? LinkPolicy.normalize(url.absoluteString)) != nil else { throw DownloadIssue.response }
         guard (200...299).contains(http.statusCode), http.statusCode != 204, http.statusCode != 205 else {
@@ -74,32 +89,79 @@ struct DownloadFiles {
         }
         let mime = http.mimeType?.lowercased() ?? ""
         guard mime != "text/html", mime != "application/xhtml+xml" else { throw DownloadIssue.webPage }
+        var length: UInt64?
+        if let header = http.value(forHTTPHeaderField: "Content-Length"),
+           http.value(forHTTPHeaderField: "Content-Encoding") == nil {
+            guard let value = UInt64(header.trimmingCharacters(in: .whitespaces)) else { throw DownloadIssue.partial }
+            length = value
+        }
+        return Metadata(name: safeName(http.suggestedFilename ?? http.url?.lastPathComponent), length: length)
+    }
 
+    private static func validate(_ metadata: Metadata, body: URL) throws {
+        guard validLeaf(metadata.name) else { throw DownloadIssue.save }
         let file = try FileHandle(forReadingFrom: body)
         defer { try? file.close() }
         let prefix = try file.read(upToCount: 8_192) ?? Data()
         guard !isHTML(prefix) else { throw DownloadIssue.webPage }
-        if let header = http.value(forHTTPHeaderField: "Content-Length"),
-           http.value(forHTTPHeaderField: "Content-Encoding") == nil {
+        if let declared = metadata.length {
             let count = try file.seekToEnd()
-            guard let declared = UInt64(header.trimmingCharacters(in: .whitespaces)),
-                  count == declared else { throw DownloadIssue.partial }
+            guard count == declared else { throw DownloadIssue.partial }
         }
-        return http
     }
 
-    func existing(_ name: String?) -> URL? {
-        guard let name, Self.validLeaf(name) else { return nil }
+    // attributesOfItem does not follow a final symlink. Do not equate a permission error with deletion.
+    static func identity(at url: URL) throws -> Identity {
+        let attributes: [FileAttributeKey: Any]
+        do {
+            attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            throw DownloadIssue.missing
+        }
+        guard attributes[.type] as? FileAttributeType == .typeRegular else { throw DownloadIssue.replaced }
+        guard let number = attributes[.systemFileNumber] as? NSNumber,
+              let created = attributes[.creationDate] as? Date,
+              let modified = attributes[.modificationDate] as? Date,
+              let size = attributes[.size] as? NSNumber else { throw DownloadIssue.unavailable }
+        return Identity(number: number.uint64Value, created: created, modified: modified, size: size.int64Value)
+    }
+
+    func verified(_ record: DownloadRecord) throws -> URL {
+        guard record.state == .finished, let name = record.savedName, Self.validLeaf(name) else {
+            throw DownloadIssue.missing
+        }
+        guard let expected = record.savedIdentity else { throw DownloadIssue.unverified }
         let url = directory.appendingPathComponent(name)
-        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
-              attributes[.type] as? FileAttributeType == .typeRegular else { return nil }
+        guard try Self.identity(at: url) == expected else { throw DownloadIssue.replaced }
         return url
+    }
+
+    // Pin a verified inode under a private name for the lifetime of the preview or share sheet.
+    // A replacement in Files after the tap cannot change what the system opens.
+    func export(_ record: DownloadRecord) throws -> DownloadExport {
+        let source = try verified(record)
+        let manager = FileManager.default
+        let folder = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+        let target = folder.appendingPathComponent(source.lastPathComponent)
+        do {
+            try manager.linkItem(at: source, to: target)
+            guard try Self.identity(at: target) == record.savedIdentity else { throw DownloadIssue.replaced }
+            return DownloadExport(url: target)
+        } catch {
+            try? manager.removeItem(at: folder)
+            throw error
+        }
     }
 
     // URLSession deletes the temporary download as soon as the delegate returns.
     func save(temporary: URL, response: URLResponse?) throws -> URL {
-        let http = try Self.validate(response, body: temporary)
-        let name = Self.safeName(http.suggestedFilename ?? http.url?.lastPathComponent)
+        try save(temporary: temporary, metadata: Self.metadata(response))
+    }
+
+    func save(temporary: URL, metadata: Metadata) throws -> URL {
+        try Self.validate(metadata, body: temporary)
+        let name = metadata.name
         let ext = (name as NSString).pathExtension
         let suffix = ext.isEmpty ? "" : "." + ext
         let stem = String(name.dropLast(suffix.count))
@@ -120,5 +182,15 @@ struct DownloadFiles {
             return target
         }
         throw DownloadIssue.save
+    }
+}
+
+final class DownloadExport: Identifiable {
+    let url: URL
+
+    fileprivate init(url: URL) { self.url = url }
+
+    deinit {
+        try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
     }
 }

@@ -145,7 +145,7 @@ private struct ShareView: View {
                     .frame(maxWidth: .infinity, minHeight: 44)
                 ForEach(state.links, id: \.absoluteString) { link in
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(verbatim: link.host ?? "").font(.headline)
+                        Text(verbatim: link.displayAuthority).font(.headline)
                         Text(verbatim: link.lastPathComponent).font(.subheadline).foregroundStyle(.secondary)
                     }
                     .accessibilityElement(children: .combine)

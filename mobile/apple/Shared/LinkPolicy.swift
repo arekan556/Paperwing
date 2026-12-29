@@ -2,7 +2,7 @@ import Foundation
 import Darwin
 
 enum ImportError: LocalizedError {
-    case empty, invalid, tooLarge, tooMany, invalidRoute, unavailable, full
+    case empty, invalid, tooLarge, tooMany, invalidRoute, invalidSafari, unavailable, full
 
     var errorDescription: String? {
         switch self {
@@ -11,6 +11,7 @@ enum ImportError: LocalizedError {
         case .tooLarge: return "这批链接超过 64 KB。请分批导入。"
         case .tooMany: return "一次最多导入 100 条链接。请分批导入。"
         case .invalidRoute: return "打开链接失败。请使用 paperwing://add，每次最多传入 20 个 url。"
+        case .invalidSafari: return "Safari 每次最多发送 20 条公开 HTTPS 链接。请检查域名和查询参数。"
         case .unavailable: return "无法访问共享草稿箱。请检查 App Group 签名，或在 Paperwing 中直接粘贴链接。"
         case .full: return "草稿箱已满。请先在 Paperwing 中处理已有草稿。"
         }
@@ -132,10 +133,73 @@ enum LinkPolicy {
               object["op"] as? String == "draft", let strings = object["urls"] as? [String] else {
             throw ImportError.invalid
         }
-        return try batch(strings)
+        return try safariBatch(strings)
+    }
+
+    // Match WebExtension/links.js at the native boundary. Ordinary pasted links can
+    // still carry signed download queries. This is a name check, not a DNS lookup.
+    static func safariBatch(_ strings: [String]) throws -> [URL] {
+        guard (1...20).contains(strings.count) else { throw ImportError.invalidSafari }
+        let urls = try batch(strings)
+        guard urls.reduce(urls.count - 1, { $0 + $1.utf8Length }) <= maxBatchBytes else {
+            throw ImportError.tooLarge
+        }
+        for string in strings {
+            guard let decoded = string.removingPercentEncoding,
+                  decoded.range(of: #"[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\\]"#, options: .regularExpression) == nil else {
+                throw ImportError.invalidSafari
+            }
+        }
+        let excluded = ["internal", "intranet", "local", "localdomain", "localhost", "home", "lan", "corp", "arpa", "onion"]
+        for url in urls {
+            guard let host = url.host?.lowercased(), host.contains("."), !host.hasSuffix("."),
+                  let suffix = host.split(separator: ".").last, !suffix.allSatisfy(\.isNumber),
+                  String(suffix).range(of: #"^0x[0-9a-f]+$"#, options: .regularExpression) == nil,
+                  !excluded.contains(String(suffix)),
+                  host.range(of: #"[^a-z0-9.-]"#, options: .regularExpression) == nil,
+                  let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+                  components.percentEncodedPath.rangeOfCharacter(from: CharacterSet(charactersIn: "[]|^{}")) == nil,
+                  publicQuery(components) else { throw ImportError.invalidSafari }
+        }
+        return urls
+    }
+
+    private static func publicQuery(_ input: URLComponents) -> Bool {
+        guard let query = input.percentEncodedQuery, !query.isEmpty else { return true }
+        guard !query.hasPrefix("&"), !query.hasSuffix("&"), !query.contains("&&") else { return false }
+        var parts = input
+        parts.percentEncodedQuery = query.replacingOccurrences(of: "+", with: "%20")
+        guard let items = parts.queryItems, (1...5).contains(items.count) else { return false }
+        var keys = Set<String>()
+        var namedFile = false
+        for item in items {
+            let key = item.name.lowercased()
+            guard keys.insert(key).inserted, let value = item.value else { return false }
+            if ["download", "dl", "raw"].contains(key),
+               ["0", "1", "true", "false"].contains(value.lowercased()) { continue }
+            if ["v", "version"].contains(key),
+               value.range(of: #"^[0-9]{1,10}(?:\.[0-9]{1,5}){0,3}$"#, options: .regularExpression) != nil { continue }
+            if key == "lang",
+               value.range(of: #"^[a-zA-Z]{2,3}(?:-[a-zA-Z]{2,4})?$"#, options: .regularExpression) != nil { continue }
+            if ["file", "filename", "download"].contains(key), !namedFile,
+               !value.contains(".."), !value.hasPrefix("."),
+               value.range(of: #"^[\p{L}\p{N}_() .-]{1,120}$"#, options: .regularExpression) != nil,
+               value.range(of: #"(?i)\.(?:7z|apk|appimage|avi|azw3|bmp|bz2|cab|csv|deb|dmg|docx?|epub|exe|flac|flv|gif|gz|heic|ico|img|iso|jpeg|jpg|m4[av]|mkv|mobi|mov|mp3|mp4|mpeg|msi|msix|odp|ods|odt|ogg|opus|pdf|pkg|png|pptx?|rar|rpm|rtf|srt|svg|tar|tgz|tiff?|torrent|txt|vtt|wav|webm|webp|wmv|xlsx?|xz|zip|zst|(?:7z|zip)\.[0-9]{3})$"#,
+                           options: .regularExpression) != nil {
+                namedFile = true
+                continue
+            }
+            return false
+        }
+        return true
     }
 }
 
-fileprivate extension URL {
-    var utf8Length: Int { absoluteString.utf8.count }
+extension URL {
+    fileprivate var utf8Length: Int { absoluteString.utf8.count }
+
+    var displayAuthority: String {
+        guard let host else { return "" }
+        return host + (port.map { ":\($0)" } ?? "")
+    }
 }

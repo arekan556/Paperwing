@@ -8,7 +8,7 @@ final class StorageTests: XCTestCase {
     override func setUpWithError() throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        source = try XCTUnwrap(URL(string: "https://cdn.example.org/book.pdf?token=abc"))
+        source = try XCTUnwrap(URL(string: "https://cdn.example.org/book.pdf?v=2"))
     }
 
     override func tearDownWithError() throws {
@@ -55,6 +55,31 @@ final class StorageTests: XCTestCase {
         record.savedName = "../secret"
         try journal.write([record])
         XCTAssertThrowsError(try journal.read())
+    }
+
+    func testOnlyMissingJournalCanStartAnEmptyQueue() throws {
+        let journal = DownloadJournal(location: root.appendingPathComponent("transfers.json"))
+        let record = DownloadRecord(source: source, taskIdentifier: 42)
+        try journal.write([record])
+        for code in [CocoaError.Code.fileReadNoPermission, .fileReadUnknown, .fileReadCorruptFile] {
+            XCTAssertThrowsError(try journal.restore(load: { _ in throw CocoaError(code) })) { error in
+                XCTAssertEqual((error as? CocoaError)?.code, code)
+            }
+            XCTAssertEqual(try journal.read(), [record])
+        }
+        let empty = try journal.read(load: { _ in throw CocoaError(.fileReadNoSuchFile) })
+        XCTAssertTrue(empty.isEmpty)
+        XCTAssertEqual(try journal.restore().records, [record])
+    }
+
+    func testSafariDraftRevalidatesPublicLinkPolicyAfterStorage() throws {
+        let signed = try XCTUnwrap(URL(string: "https://cdn.example.org/book.pdf?token=abc"))
+        let box = DraftBox(directory: root)
+        let direct = try box.save([signed], from: .share)
+        XCTAssertThrowsError(try box.save([signed], from: .safari))
+        let edited = Draft(source: .safari, links: [signed])
+        try JSONEncoder().encode(edited).write(to: root.appendingPathComponent(edited.id.uuidString + ".json"))
+        XCTAssertEqual(try box.read(), [direct])
     }
 
     func testCorruptEntriesCannotFillDraftBox() throws {
@@ -112,6 +137,61 @@ final class StorageTests: XCTestCase {
         XCTAssertEqual(record.progress, 1)
     }
 
+    func testPendingDownloadSurvivesReopeningAndMatchesOnlyTheOriginalAttempt() throws {
+        let folder = root.appendingPathComponent("pending")
+        let body = root.appendingPathComponent("callback.tmp")
+        let data = Data("paperwing".utf8)
+        try data.write(to: body)
+        let response = try XCTUnwrap(HTTPURLResponse(url: source, statusCode: 200, httpVersion: "HTTP/1.1",
+                                                     headerFields: ["Content-Length": String(data.count)]))
+        var record = DownloadRecord(source: source, taskIdentifier: 12)
+        let pending = PendingDownloads(directory: folder)
+        XCTAssertTrue(try pending.receipts().isEmpty)
+        try pending.stage(description: record.attempt.uuidString, identifier: 12, original: source,
+                          temporary: body, response: response)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: body.path))
+        let reopened = PendingDownloads(directory: folder)
+        let receipt = try XCTUnwrap(reopened.receipts().first)
+        XCTAssertTrue(receipt.matches(record))
+        XCTAssertNil(receipt.original)
+        record.state = .cancelled
+        XCTAssertFalse(receipt.matches(record))
+        XCTAssertFalse(receipt.matches(DownloadRecord(source: source, taskIdentifier: 13, id: record.id)))
+        let files = DownloadFiles(directory: root.appendingPathComponent("published"))
+        let saved = try files.save(temporary: reopened.body(for: receipt), metadata: XCTUnwrap(receipt.metadata))
+        XCTAssertEqual(try Data(contentsOf: saved), data)
+        reopened.discard(receipt)
+        XCTAssertTrue(try pending.receipts().isEmpty)
+    }
+
+    func testDeferredCallbacksStillValidateBodiesAndHTTPBeforePublication() throws {
+        let pending = PendingDownloads(directory: root.appendingPathComponent("callbacks"))
+        let files = DownloadFiles(directory: root.appendingPathComponent("published"))
+        let record = DownloadRecord(source: source, taskIdentifier: 5)
+        let body = root.appendingPathComponent("callback")
+        let data = Data("<html>login</html>".utf8)
+        for code in [200, 403] {
+            try data.write(to: body)
+            let response = try XCTUnwrap(HTTPURLResponse(url: source, statusCode: code,
+                                                         httpVersion: "HTTP/1.1", headerFields: nil))
+            try pending.stage(description: nil, identifier: 5, original: source, temporary: body, response: response)
+            let receipt = try XCTUnwrap(pending.receipts().first)
+            XCTAssertTrue(receipt.matches(record))
+            XCTAssertFalse(receipt.matches(DownloadRecord(source: source, taskIdentifier: 6)))
+            if code == 200 {
+                let metadata = try XCTUnwrap(receipt.metadata)
+                XCTAssertThrowsError(try files.save(temporary: pending.body(for: receipt), metadata: metadata)) {
+                    XCTAssertEqual($0 as? DownloadIssue, .webPage)
+                }
+            } else {
+                XCTAssertNil(receipt.metadata)
+                XCTAssertEqual(receipt.failure, DownloadIssue.http(code).localizedDescription)
+            }
+            pending.discard(receipt)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: files.directory.path))
+    }
+
     private func save(_ raw: Data, status: Int = 200, type: String = "application/octet-stream",
                       headers: [String: String] = [:], url: URL? = nil) throws -> URL {
         var fields = ["Content-Type": type, "Content-Length": String(raw.count),
@@ -154,11 +234,48 @@ final class StorageTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: first), Data("A".utf8))
         XCTAssertEqual(try Data(contentsOf: second), Data("B".utf8))
         let files = DownloadFiles(directory: first.deletingLastPathComponent())
-        XCTAssertNil(files.existing("../book.pdf"))
-        XCTAssertNotNil(files.existing(second.lastPathComponent))
+        var record = DownloadRecord(source: source, taskIdentifier: 10)
+        record.state = .finished
+        record.savedIdentity = try DownloadFiles.identity(at: second)
+        record.savedName = "../book.pdf"
+        XCTAssertThrowsError(try files.verified(record))
+        record.savedName = second.lastPathComponent
+        XCTAssertEqual(try files.verified(record), second)
         let link = files.directory.appendingPathComponent("linked.pdf")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: first)
-        XCTAssertNil(files.existing(link.lastPathComponent))
+        record.savedName = link.lastPathComponent
+        record.savedIdentity = try DownloadFiles.identity(at: first)
+        XCTAssertThrowsError(try files.export(record))
+    }
+
+    func testSameNameAndSizeCannotReplaceAnExistingCardOrOpenShare() throws {
+        let original = try save(Data("123".utf8))
+        let files = DownloadFiles(directory: original.deletingLastPathComponent())
+        var record = DownloadRecord(source: source, taskIdentifier: 11)
+        record.state = .finished
+        record.savedName = original.lastPathComponent
+        record.savedIdentity = try DownloadFiles.identity(at: original)
+        let journal = DownloadJournal(location: root.appendingPathComponent("state/transfers.json"))
+        try journal.write([record])
+        let restored = try XCTUnwrap(journal.read().first)
+        let preview = try files.export(restored)
+        try Data("456".utf8).write(to: original, options: .atomic)
+        XCTAssertThrowsError(try files.export(restored)) { XCTAssertEqual($0 as? DownloadIssue, .replaced) }
+        XCTAssertEqual(try Data(contentsOf: preview.url), Data("123".utf8))
+        XCTAssertEqual(try Data(contentsOf: original), Data("456".utf8))
+    }
+
+    func testLegacyRecordsAndDeletedFilesCannotExportArbitraryContent() throws {
+        let original = try save(Data("data".utf8))
+        let files = DownloadFiles(directory: original.deletingLastPathComponent())
+        var record = DownloadRecord(source: source, taskIdentifier: 11)
+        record.state = .finished
+        record.savedName = original.lastPathComponent
+        let decoded = try JSONDecoder().decode(DownloadRecord.self, from: JSONEncoder().encode(record))
+        XCTAssertThrowsError(try files.export(decoded)) { XCTAssertEqual($0 as? DownloadIssue, .unverified) }
+        record.savedIdentity = try DownloadFiles.identity(at: original)
+        try FileManager.default.removeItem(at: original)
+        XCTAssertThrowsError(try files.export(record)) { XCTAssertEqual($0 as? DownloadIssue, .missing) }
     }
 
     func testNamesRemoveControlsAndPreserveExtensionWhenTruncated() {

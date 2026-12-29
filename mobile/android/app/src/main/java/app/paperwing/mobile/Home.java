@@ -34,7 +34,8 @@ final class Home extends BaseAdapter {
     private final View empty;
     private final Button[] tabs = new Button[TABS.length];
     private final List<Downloads.Task> visible = new ArrayList<>();
-    private final DateFormat time = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT);
+    private final DateFormat time = DateFormat.getDateTimeInstance(
+            DateFormat.SHORT, DateFormat.SHORT, Locale.SIMPLIFIED_CHINESE);
     final LinearLayout page;
     int filter;
 
@@ -238,7 +239,10 @@ final class Home extends BaseAdapter {
             detail.setTextColor(active ? MUTED : RED);
             forget.setVisibility(active ? View.GONE : View.VISIBLE);
             forget.setContentDescription("移除记录，" + task.name);
-            action.setText(task.complete() ? "打开" : active ? "取消下载" : "重试");
+            action.setText(task.complete() ? "打开" : !active ? "重试"
+                    : task.legacyTransfer() ? "在系统中管理" : !task.canCancel() ? task.status()
+                    : task.state == Downloads.SAVING ? "取消保存" : "取消下载");
+            ui.enabled(action, task.canCancel());
             action.setContentDescription(action.getText() + "，" + task.name);
         }
     }

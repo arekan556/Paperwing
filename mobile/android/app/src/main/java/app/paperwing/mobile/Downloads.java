@@ -8,11 +8,12 @@ import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Environment;
-import android.os.ParcelFileDescriptor;
-import android.webkit.MimeTypeMap;
 
+import java.io.BufferedInputStream;
 import java.io.File;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
@@ -22,18 +23,25 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 import static android.app.DownloadManager.*;
 
-/** All operations run on one application-wide worker, including queries and file reads. */
+/** One worker serializes state changes from UI, system callbacks and process recovery.
+ * A separate sequential copy worker keeps progress and cancellation responsive. */
 final class Downloads extends SQLiteOpenHelper {
     static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
+    private static final ExecutorService COPIER = Executors.newSingleThreadExecutor();
     static final String FOLDER = "Paperwing";
     static final int CANCELED = 32;
+    static final int SAVING = 64;
+    static final int CANCELING = 128;
     private static Downloads instance;
+    private final Context app;
     private final DownloadManager manager;
+    private final Map<Long, Publication> transfers = new HashMap<>();
 
     static synchronized Downloads get(Context context) {
         if (instance == null) instance = new Downloads(context.getApplicationContext());
@@ -41,13 +49,15 @@ final class Downloads extends SQLiteOpenHelper {
     }
 
     private Downloads(Context context) {
-        super(context, "paperwing.db", null, 1);
+        super(context, "paperwing.db", null, 2);
+        app = context;
         manager = context.getSystemService(DownloadManager.class);
     }
 
     static final class Task {
         final long id, created;
-        final String url, name;
+        final String url;
+        String name, stage, destination;
         int state;
         long downloaded, total;
         String detail;
@@ -61,10 +71,21 @@ final class Downloads extends SQLiteOpenHelper {
             downloaded = rows.getLong(5);
             total = rows.getLong(6);
             detail = rows.getString(7);
+            stage = rows.getString(8);
+            destination = rows.getString(9);
         }
 
         boolean active() {
-            return state == STATUS_PENDING || state == STATUS_RUNNING || state == STATUS_PAUSED;
+            return state == STATUS_PENDING || state == STATUS_RUNNING || state == STATUS_PAUSED
+                    || state == SAVING || state == CANCELING;
+        }
+
+        boolean legacyTransfer() {
+            return active() && stage.isEmpty();
+        }
+
+        boolean canCancel() {
+            return state != CANCELING && (state != SAVING || Build.VERSION.SDK_INT >= 29);
         }
 
         boolean complete() {
@@ -82,6 +103,8 @@ final class Downloads extends SQLiteOpenHelper {
                 case STATUS_PAUSED: return "等待恢复";
                 case STATUS_SUCCESSFUL: return "已完成";
                 case CANCELED: return "已取消";
+                case SAVING: return "正在保存";
+                case CANCELING: return "正在取消";
                 default: return "下载失败";
             }
         }
@@ -91,15 +114,21 @@ final class Downloads extends SQLiteOpenHelper {
         db.execSQL("CREATE TABLE tasks (id INTEGER PRIMARY KEY, created INTEGER NOT NULL, "
                 + "url TEXT NOT NULL UNIQUE, name TEXT NOT NULL, state INTEGER NOT NULL, "
                 + "done INTEGER NOT NULL DEFAULT 0, total INTEGER NOT NULL DEFAULT -1, "
-                + "detail TEXT NOT NULL DEFAULT '')");
+                + "detail TEXT NOT NULL DEFAULT '', stage TEXT NOT NULL DEFAULT '', "
+                + "destination TEXT NOT NULL DEFAULT '')");
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        throw new IllegalStateException("Unsupported database version");
+        if (oldVersion == 1) {
+            // Empty stage identifies pre-existing public DownloadManager targets.
+            // No cleanup or cancellation path may delete one of these files.
+            db.execSQL("ALTER TABLE tasks ADD COLUMN stage TEXT NOT NULL DEFAULT ''");
+            db.execSQL("ALTER TABLE tasks ADD COLUMN destination TEXT NOT NULL DEFAULT ''");
+        }
     }
 
     private static final String[] COLUMNS = {"id", "created", "url", "name", "state",
-            "done", "total", "detail"};
+            "done", "total", "detail", "stage", "destination"};
 
     private List<Task> history(Long id) {
         List<Task> result = new ArrayList<>();
@@ -117,6 +146,9 @@ final class Downloads extends SQLiteOpenHelper {
         data.put("done", task.downloaded);
         data.put("total", task.total);
         data.put("detail", task.detail);
+        data.put("name", task.name);
+        data.put("stage", task.stage);
+        data.put("destination", task.destination);
         getWritableDatabase().update("tasks", data, "id=?", new String[]{Long.toString(task.id)});
     }
 
@@ -124,12 +156,88 @@ final class Downloads extends SQLiteOpenHelper {
         List<Task> tasks = history(null);
         List<Task> query = new ArrayList<>();
         for (Task task : tasks) {
-            if (task.active() || (includeCompleted && task.complete())) query.add(task);
+            if (!task.active()) {
+                if (!task.stage.isEmpty()) release(task);
+                if (task.complete() && includeCompleted) {
+                    if (task.destination.isEmpty()) query.add(task);
+                    else if (!present(task)) fail(task, "下载文件已移走或删除");
+                }
+                continue;
+            }
+            Publication current = transfers.get(task.id);
+            if (current != null) {
+                task.downloaded = current.copied;
+                task.detail = current.writing ? "" : "等待写入下载目录";
+                continue;
+            }
+            if (task.state == SAVING || task.state == CANCELING) {
+                if (recover(task)) continue;
+            }
+            query.add(task);
         }
         for (int i = 0; i < query.size(); i += 100) {
             refreshRows(query.subList(i, Math.min(i + 100, query.size())));
         }
         return tasks;
+    }
+
+    private boolean present(Task task) {
+        // Reading just the row avoids reopening a large collection of files on resume.
+        try (Cursor rows = app.getContentResolver().query(Uri.parse(task.destination),
+                new String[]{"_id"}, null, null, null)) {
+            return rows == null || rows.moveToFirst();
+        } catch (RuntimeException unavailable) {
+            return true; // A transient provider error does not establish that the file is gone.
+        }
+    }
+
+    private boolean recover(Task task) {
+        if (!task.destination.isEmpty()) {
+            Uri target = Uri.parse(task.destination);
+            if (Build.VERSION.SDK_INT < 29 || !"content".equals(target.getScheme())) {
+                // Android 8/9 cannot hide an incomplete public file. Never resume by
+                // truncating an existing path, even when a previous run created it.
+                fail(task, "上次保存中断，请检查下载目录后重试");
+                return true;
+            }
+            String name;
+            try {
+                name = Publication.Store.publishedName(app, target);
+            } catch (FileNotFoundException expired) {
+                // Android may expire an interrupted pending item before we return.
+                name = null;
+            } catch (IOException | RuntimeException uncertain) {
+                fail(task, "无法确认上次保存结果，请检查下载目录");
+                return true;
+            }
+            if (name != null) {
+                finish(task, target, name);
+                return true;
+            }
+            Publication.Store.discard(app, target);
+            task.destination = "";
+        }
+        if (task.state == CANCELING) {
+            canceled(task);
+            return true;
+        }
+        // Restart only the local copy. No second network request.
+        task.state = STATUS_RUNNING;
+        persist(task);
+        return false;
+    }
+
+    /** The receiver never accepts paths or URLs. The local ledger supplies both. */
+    boolean awaiting(long id) {
+        List<Task> tasks = history(id);
+        return !tasks.isEmpty() && tasks.get(0).active();
+    }
+
+    void onCompleted(long id, Runnable done) {
+        if (awaiting(id)) refresh(false);
+        Publication transfer = transfers.get(id);
+        if (transfer == null) done.run();
+        else transfer.listeners.add(done);
     }
 
     private void refreshRows(List<Task> tasks) {
@@ -151,7 +259,13 @@ final class Downloads extends SQLiteOpenHelper {
                 long total = rows.getLong(rows.getColumnIndexOrThrow(COLUMN_TOTAL_SIZE_BYTES));
                 String detail = describe(state, reason);
                 if (state == STATUS_SUCCESSFUL && !task.complete()) {
-                    detail = checkFile(task.id, rows.getString(rows.getColumnIndexOrThrow(COLUMN_MEDIA_TYPE)));
+                    String type = rows.getString(rows.getColumnIndexOrThrow(COLUMN_MEDIA_TYPE));
+                    if (!task.stage.isEmpty()) {
+                        if (ownsStage(task, rows)) startCopy(task, type);
+                        else fail(task, "无法核对临时文件，请重试");
+                        continue;
+                    }
+                    detail = checkFile(manager.getUriForDownloadedFile(task.id), type);
                     if (!detail.isEmpty()) state = STATUS_FAILED;
                 }
                 boolean changed = task.state != state || !detail.equals(task.detail) || task.total != total;
@@ -161,6 +275,7 @@ final class Downloads extends SQLiteOpenHelper {
                 task.total = total;
                 // Progress is authoritative in the system provider. Save transitions only.
                 if (changed) persist(task);
+                if (state == STATUS_FAILED && !task.stage.isEmpty()) release(task);
             }
         }
         for (Task task : outstanding.values()) {
@@ -171,20 +286,144 @@ final class Downloads extends SQLiteOpenHelper {
     private void fail(Task task, String detail) {
         task.state = STATUS_FAILED;
         task.detail = detail;
+        task.destination = "";
         persist(task);
+        if (!task.stage.isEmpty()) release(task);
     }
 
-    private String checkFile(long id, String mime) {
-        try (InputStream input = new ParcelFileDescriptor.AutoCloseInputStream(
-                manager.openDownloadedFile(id))) {
-            byte[] prefix = new byte[8192];
-            int used = 0;
-            while (used < prefix.length) {
-                int n = input.read(prefix, used, prefix.length - used);
-                if (n <= 0) break;
-                used += n;
+    private void startCopy(Task task, String mime) {
+        Publication transfer;
+        try {
+            transfer = Publication.prepare(app, task, mime);
+        } catch (IOException | RuntimeException problem) {
+            fail(task, Publication.error(problem));
+            return;
+        }
+        task.state = SAVING;
+        task.detail = "";
+        task.downloaded = 0;
+        task.total = transfer.size;
+        task.destination = transfer.destination.toString();
+        try {
+            // Persist the pending row before copying. A restart can tell a finished
+            // publication apart from a partially filled private pending item.
+            persist(task);
+            transfers.put(task.id, transfer);
+            COPIER.execute(() -> {
+                String problem = "";
+                try (Publication copy = transfer) {
+                    copy.copy();
+                } catch (IOException | RuntimeException failed) {
+                    problem = Publication.error(failed);
+                }
+                String error = problem;
+                WORKER.execute(() -> copied(transfer, error));
+            });
+        } catch (RuntimeException failure) {
+            transfer.close();
+            transfers.remove(task.id);
+            if (Build.VERSION.SDK_INT >= 29) Publication.Store.discard(app, transfer.destination);
+            throw failure;
+        }
+    }
+
+    private void copied(Publication transfer, String error) {
+        transfers.remove(transfer.id);
+        try {
+            List<Task> rows = history(transfer.id);
+            if (rows.isEmpty()) return;
+            Task task = rows.get(0);
+            if (!task.stage.equals(transfer.stage)
+                    || !task.destination.equals(transfer.destination.toString())) return;
+            if (transfer.stop || task.state == CANCELING || !error.isEmpty()) {
+                if (Build.VERSION.SDK_INT >= 29) Publication.Store.discard(app, transfer.destination);
+                if (transfer.stop || task.state == CANCELING) canceled(task);
+                else fail(task, error);
+                return;
             }
-            return Core.webpage(mime, prefix, used)
+            Uri target;
+            String name = task.name;
+            try {
+                target = transfer.publish();
+                if (Build.VERSION.SDK_INT >= 29) {
+                    String actual = Publication.Store.publishedName(app, target);
+                    if (actual != null) name = actual;
+                }
+            } catch (IOException | RuntimeException problem) {
+                // A provider can commit even if the response is lost. Re-read the
+                // pending flag before attempting any cleanup or another publication.
+                if (Build.VERSION.SDK_INT >= 29) {
+                    if (recover(task)) return;
+                }
+                fail(task, Publication.error(problem));
+                return;
+            }
+            finish(task, target, name);
+        } catch (RuntimeException storageUnavailable) {
+            // The durable SAVING checkpoint survives database-full and provider
+            // failures. A later refresh will check the destination before copying.
+        } finally {
+            for (Runnable listener : transfer.listeners) listener.run();
+        }
+    }
+
+    private void finish(Task task, Uri result, String name) {
+        task.state = STATUS_SUCCESSFUL;
+        task.downloaded = task.total;
+        task.detail = "";
+        task.name = name;
+        task.destination = result.toString();
+        persist(task);
+        release(task);
+    }
+
+    private void canceled(Task task) {
+        task.state = CANCELED;
+        task.detail = "";
+        task.destination = "";
+        persist(task);
+        release(task);
+    }
+
+    private boolean ownsStage(Task task, Cursor row) {
+        if (!Core.stageName(task.stage)) return false;
+        File directory = app.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+        if (directory == null) return false;
+        String local = row.getString(row.getColumnIndexOrThrow(COLUMN_LOCAL_URI));
+        if (local != null) {
+            Uri uri = Uri.parse(local);
+            return "file".equals(uri.getScheme())
+                    && new File(directory, task.stage).getAbsolutePath().equals(uri.getPath());
+        }
+        // An unstarted request may have no local file yet. Restrict cancellation
+        // to that exact URL and label, and never accept a completed public target.
+        return row.getInt(row.getColumnIndexOrThrow(COLUMN_STATUS)) != STATUS_SUCCESSFUL
+                && task.url.equals(row.getString(row.getColumnIndexOrThrow(COLUMN_URI)))
+                && task.name.equals(row.getString(row.getColumnIndexOrThrow(COLUMN_TITLE)));
+    }
+
+    private void release(Task task) {
+        if (!Core.stageName(task.stage) || task.active()) return;
+        // remove() can delete a file. Only call it on the matching private random
+        // staging path. Published content URIs and legacy targets never reach it.
+        try (Cursor row = manager.query(new Query().setFilterById(task.id))) {
+            if (row == null) return;
+            if (row.moveToFirst()) {
+                if (!ownsStage(task, row)) return;
+                manager.remove(task.id);
+            }
+            task.stage = "";
+            persist(task);
+        } catch (RuntimeException temporarilyUnavailable) {
+            // Retain the stage marker in SQLite so the next refresh can retry.
+        }
+    }
+
+    private String checkFile(Uri uri, String mime) {
+        if (uri == null || !"content".equals(uri.getScheme())) return "找不到下载文件";
+        try (InputStream raw = app.getContentResolver().openInputStream(uri)) {
+            if (raw == null) return "无法读取下载文件，请检查下载目录";
+            return Core.webpage(mime, new BufferedInputStream(raw))
                     ? "服务器返回了网页，请换用文件直链。下载目录中可能留有该网页。"
                     : "";
         } catch (IOException | RuntimeException error) {
@@ -213,6 +452,7 @@ final class Downloads extends SQLiteOpenHelper {
                 if (name != null) reserved.add(name.toLowerCase(Locale.ROOT));
             }
         }
+        if (Build.VERSION.SDK_INT >= 29) Publication.Store.reserveExisting(app, reserved);
     }
 
     static final class Batch {
@@ -225,13 +465,16 @@ final class Downloads extends SQLiteOpenHelper {
         }
     }
 
+    @SuppressWarnings("deprecation")
     Batch enqueue(List<Core.Link> selection) {
         List<Task> tasks = refresh(false);
         Set<String> existing = new HashSet<>();
         Set<String> names = new HashSet<>();
         for (Task task : tasks) {
-            if (task.complete() || task.active()) existing.add(task.url);
-            if (task.state != CANCELED) names.add(task.name.toLowerCase(Locale.ROOT));
+            if (task.complete() || task.active()) {
+                existing.add(task.url);
+                names.add(task.name.toLowerCase(Locale.ROOT));
+            }
         }
         reserveDownloadedNames(names);
         int added = 0, duplicate = 0, failed = 0;
@@ -242,13 +485,14 @@ final class Downloads extends SQLiteOpenHelper {
             }
             try {
                 String file = availableName(link.name, names);
+                String stage = "pw-" + UUID.randomUUID().toString().replace("-", "") + ".part";
                 Request request = new Request(Uri.parse(link.url))
                         .setTitle(file)
                         .setDescription("Paperwing")
                         .setAllowedOverRoaming(false)
                         .setNotificationVisibility(Request.VISIBILITY_VISIBLE)
-                        .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS,
-                                FOLDER + "/" + file);
+                        .setDestinationInExternalFilesDir(app, Environment.DIRECTORY_DOWNLOADS, stage);
+                if (Build.VERSION.SDK_INT < 29) request.setVisibleInDownloadsUi(false);
                 SQLiteDatabase db = getWritableDatabase();
                 long id = manager.enqueue(request);
                 if (id <= 0) throw new IllegalStateException("Download rejected");
@@ -256,10 +500,17 @@ final class Downloads extends SQLiteOpenHelper {
                 data.put("id", id);
                 data.put("url", link.url);
                 data.put("name", file);
+                data.put("stage", stage);
                 data.put("created", System.currentTimeMillis());
                 data.put("state", STATUS_PENDING);
                 // Only failed/canceled instances of this URL may be replaced on retry.
-                db.replaceOrThrow("tasks", null, data);
+                try {
+                    db.replaceOrThrow("tasks", null, data);
+                } catch (RuntimeException storeFull) {
+                    // This exact request was just created with a private target.
+                    manager.remove(id);
+                    throw storeFull;
+                }
                 added++;
             } catch (RuntimeException error) {
                 failed++;
@@ -274,15 +525,18 @@ final class Downloads extends SQLiteOpenHelper {
     String cancel(long id) {
         List<Task> rows = history(id);
         if (rows.isEmpty() || !rows.get(0).active()) return "任务状态已改变";
-        // remove() deletes the target too. Only use it after checking the live state
-        // and after the user has explicitly confirmed cancellation.
-        refreshRows(rows);
         Task task = rows.get(0);
-        if (!task.active()) return "任务已结束";
-        if (manager.remove(id) == 0) return "系统任务已移除";
-        task.state = CANCELED;
-        task.detail = "";
-        persist(task);
+        if (task.legacyTransfer()) return "旧版任务请在系统下载管理器中操作";
+        if (!task.canCancel()) return "正在完成当前操作";
+        Publication current = transfers.get(id);
+        if (current != null) {
+            task.state = CANCELING;
+            persist(task);
+            current.stop = true;
+            return "正在取消保存";
+        }
+        if (task.state == SAVING && recover(task)) return "任务已结束";
+        canceled(task);
         return "已取消下载";
     }
 
@@ -297,19 +551,17 @@ final class Downloads extends SQLiteOpenHelper {
         List<Task> rows = history(id);
         if (rows.isEmpty() || !rows.get(0).complete()) return null;
         Task task = rows.get(0);
-        String mime = manager.getMimeTypeForDownloadedFile(id);
-        String error = checkFile(id, mime);
+        Uri uri = task.destination.isEmpty() ? manager.getUriForDownloadedFile(id)
+                : Uri.parse(task.destination);
+        String mime = uri == null ? null : app.getContentResolver().getType(uri);
+        String error = checkFile(uri, mime);
         if (!error.isEmpty()) {
             fail(task, error);
             return null;
         }
-        Uri uri = manager.getUriForDownloadedFile(id);
-        if (uri == null || !"content".equals(uri.getScheme())) return null;
-        if (mime == null || mime.isEmpty() || "application/octet-stream".equals(mime)) {
-            String ext = task.name.substring(task.name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
-            mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
-        }
-        return new Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime == null ? "*/*" : mime)
+        mime = Publication.mediaType(task.name, mime);
+        return new Intent(Intent.ACTION_VIEW).setDataAndType(uri,
+                mime.equals("application/octet-stream") ? "*/*" : mime)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
     }
 

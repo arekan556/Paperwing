@@ -1,5 +1,11 @@
 package app.paperwing.mobile;
 
+import java.io.BufferedInputStream;
+import java.io.EOFException;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InterruptedIOException;
+import java.io.OutputStream;
 import java.net.URI;
 import java.nio.Buffer;
 import java.nio.ByteBuffer;
@@ -10,6 +16,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
+import java.util.function.LongConsumer;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -39,6 +47,7 @@ final class Core {
     static final class Draft {
         final List<Link> links = new ArrayList<>();
         int duplicates, invalid;
+        boolean sensitive;
     }
 
     static Link parse(String value) {
@@ -104,10 +113,28 @@ final class Core {
                 continue;
             }
             require(result.links.size() + result.duplicates < MAX_LINKS);
+            result.sensitive |= privateQuery(link.url);
             if (seen.add(link.url)) result.links.add(link);
             else result.duplicates++;
         }
         return result;
+    }
+
+    private static final Pattern PRIVATE_PARAMETER = Pattern.compile(
+            "(?i)(?:.*[-_.])?(?:token|accessToken|key|apiKey|secret|auth|authorization|signature"
+                    + "|sig|session|sessionid|password|credential|ticket|code|bearer|cookie)");
+
+    private static boolean privateQuery(String url) {
+        int query = url.indexOf('?');
+        if (query < 0) return false;
+        for (String part : url.substring(query + 1).split("&")) {
+            int equals = part.indexOf('=');
+            if (equals > 0 && equals + 1 < part.length()
+                    && PRIVATE_PARAMETER.matcher(decode(part.substring(0, equals))).matches()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void checkText(String s) {
@@ -203,6 +230,40 @@ final class Core {
             unit++;
         }
         return String.format(Locale.ROOT, "%.1f", size).replaceFirst("\\.0$", "") + " " + units[unit];
+    }
+
+    static boolean stageName(String value) {
+        return value != null && value.matches("pw-[0-9a-f]{32}\\.part");
+    }
+
+    static boolean webpage(String mime, BufferedInputStream input) throws IOException {
+        byte[] prefix = new byte[8192];
+        int used = 0;
+        input.mark(prefix.length);
+        while (used < prefix.length) {
+            int n = input.read(prefix, used, prefix.length - used);
+            if (n <= 0) break;
+            used += n;
+        }
+        input.reset();
+        return webpage(mime, prefix, used);
+    }
+
+    static void copy(InputStream input, OutputStream output, long expected, BooleanSupplier stop,
+                     LongConsumer progress) throws IOException {
+        byte[] buffer = new byte[256 * 1024];
+        long total = 0;
+        while (true) {
+            if (stop.getAsBoolean()) throw new InterruptedIOException();
+            int read = input.read(buffer);
+            if (read < 0) break;
+            if (read == 0 || read > expected - total) throw new EOFException();
+            output.write(buffer, 0, read);
+            total += read;
+            progress.accept(total);
+        }
+        if (total != expected) throw new EOFException();
+        output.flush();
     }
 
     private static final Pattern HTML = Pattern.compile(
