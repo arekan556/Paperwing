@@ -132,6 +132,8 @@ BT 任务可能包含以前下载过、后来取消勾选的文件。永久删�
 
 ## 让 Edge 或 Chrome 唤起 Paperwing
 
+当前公开下载的扩展是**手动加载版**，已包含在桌面包内。请勿在同一浏览器配置中同时启用手动加载版和商店版，以免重复接管。**自动接管下载** 和 **网页资源悬浮栏** 默认关闭，需要分别授权。详见[扩展隐私政策](https://arekan556.github.io/Paperwing/privacy.html)。
+
 1. 使用 Chromium 版 Edge 或 Chrome 106 及以上版本。在 **设置 → 浏览器扩展** 为对应浏览器点 **注册连接**，再点 **打开扩展目录**。
 2. 打开 `edge://extensions/` 或 `chrome://extensions/`，开启开发人员模式，选择加载已解压的扩展，指定 `browser\extension` 文件夹。若使用独立的 [Paperwing-Extension.zip](https://github.com/arekan556/Paperwing/releases/download/v1.0.0/Paperwing-Extension.zip)，请选择解压后直接包含 `manifest.json` 的目录。点工具栏中的 Paperwing 图标，确认显示 **已连接**。
 3. 想在以后点击下载时自动唤起桌面端，在扩展的 **接管设置** 里打开 **自动接管下载**，按浏览器提示授权管理下载。每个浏览器配置授权一次即可，关闭弹窗或重启浏览器后继续生效。默认大小门槛为 **0 MiB**，包含小文件和未知大小的文件。可修改后缀、大小门槛和例外域名，再点 **保存规则**。

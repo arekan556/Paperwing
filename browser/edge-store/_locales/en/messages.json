@@ -1,0 +1,6 @@
+{
+  "extensionName": { "message": "Paperwing Download Manager" },
+  "extensionDescription": { "message": "Send selected links to the Paperwing desktop app for Windows x64. Review detected files and optional download handoffs." },
+  "requiresWindows": { "message": "Sending links and handing off downloads require the Paperwing desktop app for Windows x64. You can still inspect page resources." },
+  "setupHelp": { "message": "Open Paperwing for Windows x64. In 设置 → 浏览器扩展 (Settings → Browser extension), register or update Edge, then select 重新检测 (Retry)." }
+}

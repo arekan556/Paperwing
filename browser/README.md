@@ -1,6 +1,8 @@
 # Paperwing 浏览器扩展 1.0
 
-适用于 Windows 上的 Chromium 版 Microsoft Edge 和 Chrome 106 及以上版本。扩展把你选中的链接发送给本机的 Paperwing，首次使用需要手动连接。
+适用于 Windows x64 上的 Chromium 版 Microsoft Edge 和 Chrome 106 及以上版本。扩展把你选中的链接发送给本机的 Paperwing，首次使用需要手动连接。
+
+**当前公开下载的是手动加载版。** 桌面包自带的扩展和独立 ZIP 任选其一。请勿在同一浏览器配置中同时启用手动加载版和商店版，以免重复弹窗或重复接管。下方的加载、扩展 ID 和更新步骤适用于手动加载版。
 
 [桌面便携包](https://github.com/arekan556/Paperwing/releases/download/v1.0.0/Paperwing-Windows-x64.zip) 已含扩展。若只需更新扩展，可单独下载 [Paperwing-Extension.zip](https://github.com/arekan556/Paperwing/releases/download/v1.0.0/Paperwing-Extension.zip)。核对 [SHA256SUMS.txt](https://github.com/arekan556/Paperwing/releases/download/v1.0.0/SHA256SUMS.txt) 中与下载文件同名的一行。扩展需要本机桌面程序才能发送链接。
 
@@ -16,7 +18,7 @@
 2. 在桌面端打开 **设置 → 浏览器扩展**，在 Edge 或 Chrome 一行点 **注册连接**，再点 **打开扩展目录**。注册只对当前 Windows 用户生效。
 3. 将 `edge://extensions/` 或 `chrome://extensions/` 粘贴到对应浏览器地址栏。打开开发人员模式，点 **加载已解压的扩展**，选择含 `manifest.json` 的 `browser\extension` 目录。若另行下载了独立扩展 ZIP，解压后选择直接含 `manifest.json` 的目录，桌面程序仍需按前两步注册。
 4. 查看扩展 ID 是否为 `ibmcjdmkoiibgppmlaojiffhajnemknk`。点击工具栏图标。弹窗左上角应有蓝色纸鸟、Paperwing 字标和扩展版本，下方应显示 **已连接** 和桌面端版本号。注册记录只说明主机已配置，点 **重新检测** 才会实际连接。
-5. 打开 **接管设置**，按需要开启下面两个独立开关。首次安装默认均关闭。每个浏览器配置各授权一次，之后可关闭弹窗，重启浏览器仍生效。撤销授权、关闭开关或移除扩展后相应功能停止。
+5. 在 **接管设置** 中按需开启 **自动接管下载** 或 **网页资源悬浮栏**。两项默认关闭，需要分别授权。授权后关闭弹窗或重启浏览器仍生效。撤销授权、关闭开关或移除扩展后相应功能停止。
 
 | 使用方式 | 如何操作 | 需要的额外权限 |
 | --- | --- | --- |
@@ -113,6 +115,8 @@
 手动发送的消息最多包含 100 条不同链接，编码后总大小不超过 128 KiB。支持公开 HTTP(S) 地址、含有效 BTIH 的磁力链接、标准 `ed2k://|file|文件名|字节数|32位十六进制哈希|/` 和可解包为这些地址的单层迅雷链接。eD2k 最大 256 GiB，文件名空格写为 `%20`。含账号密码、常见凭据参数、本地地址或内嵌 eD2k 来源的链接会被拒绝。域名检查不会解析 DNS。发送前仍请检查路径和参数是否含私人信息。
 
 ## 权限和本机数据
+
+查看[扩展隐私政策](https://arekan556.github.io/Paperwing/privacy.html)，了解扩展如何在本机筛选网页资源、向桌面端发送链接，以及如何撤销授权和清除任务记录。
 
 - `activeTab`、`scripting` 和 `contextMenus` 支持当前标签页操作和右键菜单。悬浮栏使用单独授权的 HTTP(S) 网站权限和 `webRequest`，动态注册跨浏览器会话的顶层页面脚本。它不读取请求正文，不转发 Cookie、授权头或表单内容。
 - 启用悬浮栏后，扩展后台在内存中按标签页及文档保留有限的候选网址、响应状态、类型和大小，不把扫描列表写入扩展的持久存储。关闭悬浮栏后会停止监听并注销页面脚本。例外域名用于筛选，不能缩小浏览器授予的网站访问权限。

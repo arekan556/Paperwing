@@ -21,7 +21,7 @@ $ErrorActionPreference = 'Stop'
 # Both Cargo binaries inherit the same version resource. Only the desktop
 # application embeds this checkout's update key. This catches packaging mistakes,
 # while the release tool separately verifies signed artifacts and the key pair.
-function Test-PaperwingEmbeddedKey([IO.Stream]$Stream, [byte[]]$Key) {
+function Test-PaperwingEmbeddedBytes([IO.Stream]$Stream, [byte[]]$Key) {
     if ($Key.Length -ne 32) { return $false }
     # Latin-1 maps every byte to a distinct character for ordinal search on PS 5.1.
     $encoding = [Text.Encoding]::GetEncoding(28591)
@@ -47,6 +47,13 @@ $configuration = if ($Profile -eq 'dev') { 'debug' } else { 'release' }
 $app = Join-Path $target "$configuration\paperwing.exe"
 $repo = $PSScriptRoot
 $manifest = Join-Path $PSScriptRoot 'Cargo.toml'
+$utf8 = [Text.UTF8Encoding]::new($false, $true)
+# Read the same source as the desktop bridge. Do not ship a mutable ID file.
+$idFile = Join-Path $repo 'browser/edge-store-id.txt'
+$storeId = $utf8.GetString([IO.File]::ReadAllBytes($idFile)).Trim()
+if ($storeId.Length -gt 0 -and $storeId -cnotmatch '\A[a-p]{32}\z') {
+    throw 'Invalid Edge store ID. Expect 32 lowercase letters a-p or an empty file.'
+}
 
 if (-not $SkipBuild) {
     & cargo build --locked --manifest-path $manifest --target-dir $target --profile $Profile --bin paperwing
@@ -65,8 +72,11 @@ try {
         throw "Expected a Windows x64 application at $app."
     }
     $public = [IO.File]::ReadAllBytes((Join-Path $PSScriptRoot 'assets/update-key.bin'))
-    if (!(Test-PaperwingEmbeddedKey $reader.BaseStream $public)) {
+    if (!(Test-PaperwingEmbeddedBytes $reader.BaseStream $public)) {
         throw "Expected the Paperwing desktop app built with the current public key at $app."
+    }
+    if ($storeId -and !(Test-PaperwingEmbeddedBytes $reader.BaseStream $utf8.GetBytes($storeId))) {
+        throw 'The desktop app does not contain the configured Edge store ID. Rebuild it first.'
     }
 } finally {
     $reader.Dispose()
@@ -117,13 +127,29 @@ $extension = [IO.File]::ReadAllText($files['browser/extension/manifest.json']) |
 if ($extension.name -cne 'Paperwing') { throw 'Expected the Paperwing browser extension.' }
 $notices = Join-Path $PSScriptRoot 'THIRD-PARTY-NOTICES.txt'
 if(Test-Path -LiteralPath $notices){$files['THIRD-PARTY-NOTICES.txt']=$notices}
+$registration = 'browser/register.ps1'
+$scriptText = $utf8.GetString([IO.File]::ReadAllBytes($files[$registration]))
+$marker = "`$edgeStoreId = ''"
+if (!$scriptText.Contains($marker) -or
+    $scriptText.IndexOf($marker, [StringComparison]::Ordinal) -ne $scriptText.LastIndexOf($marker, [StringComparison]::Ordinal)) {
+    throw 'Missing or ambiguous Edge store ID declaration in browser/register.ps1.'
+}
 $bundle = New-Item -ItemType Directory -Path $destination
 $checksums = foreach ($entry in $files.GetEnumerator()) {
     $path = Join-Path $bundle.FullName $entry.Key
     [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path)) | Out-Null
-    Copy-Item -LiteralPath $entry.Value -Destination $path
+    if ($entry.Key -eq $registration -and $storeId) {
+        $content = $utf8.GetBytes($scriptText.Replace($marker, "`$edgeStoreId = '$storeId'"))
+        $stream = [IO.MemoryStream]::new($content)
+        try { $expected = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
+        finally { $stream.Dispose() }
+        [IO.File]::WriteAllBytes($path, $content)
+    } else {
+        $expected = (Get-FileHash -LiteralPath $entry.Value -Algorithm SHA256).Hash
+        Copy-Item -LiteralPath $entry.Value -Destination $path
+    }
     $digest = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
-    if ($digest -ne (Get-FileHash -LiteralPath $entry.Value -Algorithm SHA256).Hash) {
+    if ($digest -ne $expected) {
         throw "Copy verification failed for $path."
     }
     "$($digest.ToLowerInvariant())  $($entry.Key)"

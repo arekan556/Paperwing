@@ -129,6 +129,7 @@ impl BrowserState {
         let registration = match self.registration {
             Registration::Missing => "未注册",
             Registration::Registered => "本机已注册",
+            Registration::NeedsUpdate => "仅本地版已注册",
             Registration::Conflict => "已有其他安装占用",
             Registration::Unavailable => "无法读取注册状态",
         };
@@ -808,6 +809,7 @@ impl Desktop {
     }
 
     fn browser_options(&self, e: &Editor, cx: &Context<Self>) -> Div {
+        let store_id = browser_install::edge_store_id();
         let mut list = self.settings_group(15.);
         for state in &e.browsers {
             let browser = state.browser;
@@ -816,6 +818,7 @@ impl Desktop {
                 Browser::Edge => ("Edge", "edge://extensions"),
             };
             let registered = state.registration == Registration::Registered;
+            let upgrade = state.registration == Registration::NeedsUpdate;
             let conflict = matches!(
                 state.registration,
                 Registration::Conflict | Registration::Unavailable
@@ -857,11 +860,27 @@ impl Desktop {
                             )
                             .child(muted(state.summary()).truncate()),
                     )
+                    .when(upgrade, |d| {
+                        d.child(
+                            minor("remove-legacy-edge", "移除注册").on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.option_feedback(
+                                        browser_install::unregister(browser).map(
+                                            |_| "已移除 Edge 注册。Edge 仍可能沿用 Chrome 注册。",
+                                        ),
+                                        cx,
+                                    );
+                                },
+                            )),
+                        )
+                    })
                     .child(
                         minor(
                             "register-host",
                             if registered {
                                 "移除注册"
+                            } else if upgrade {
+                                "更新连接"
                             } else {
                                 "注册连接"
                             },
@@ -877,8 +896,13 @@ impl Desktop {
                                         }
                                     })
                                 } else {
-                                    browser_install::register(browser)
-                                        .map(|_| "本机已注册，请加载扩展并检测连接")
+                                    browser_install::register(browser).map(|_| {
+                                        if browser == Browser::Edge && store_id.is_some() {
+                                            "已注册 Edge 连接，请在扩展中点「重新检测」"
+                                        } else {
+                                            "本机已注册，请加载扩展并检测连接"
+                                        }
+                                    })
                                 };
                                 this.option_feedback(result, cx);
                             }))
@@ -887,8 +911,23 @@ impl Desktop {
             );
         }
         inner().child(list)
-            .child(muted("打开扩展管理页，开启开发人员模式，选择「加载已解压的扩展」，选中 extension 文件夹。点击扩展即可检测连接并设置规则。"))
+            .child(muted(if store_id.is_some() {
+                "Edge 商店版请先注册或更新连接。手动安装请在扩展管理页开启开发人员模式，加载 extension 文件夹。只启用一个版本。"
+            } else {
+                "打开扩展管理页，开启开发人员模式，选择「加载已解压的扩展」，选中 extension 文件夹。点击扩展即可检测连接并设置规则。"
+            }))
             .child(row().gap(px(10.))
+                .when_some(store_id, |d, id| {
+                    d.child(minor("edge-store", "Edge 商店").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            let link = format!("https://microsoftedge.microsoft.com/addons/detail/{id}");
+                            let result = open::that_detached(link)
+                                .map(|_| "已在浏览器中打开商店页面")
+                                .map_err(Into::into);
+                            this.option_feedback(result, cx);
+                        },
+                    )))
+                })
                 .child(minor("show-extension","打开扩展目录").on_click(cx.listener(|this,_,_,cx|{
                     let result=browser_install::extension_dir().and_then(|p|{open::that_detached(p)?; Ok("已打开扩展目录")});
                     this.option_feedback(result,cx);

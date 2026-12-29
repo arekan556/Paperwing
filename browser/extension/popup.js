@@ -583,6 +583,16 @@ init();
 
 const connection = byId("connection");
 const help = byId("help");
+const setupLinks = byId("setup-links");
+const desktopRequired = "发送和接管下载需要 Windows x64 版 Paperwing。";
+if (chrome.i18n?.getUILanguage?.().startsWith("en")) {
+  for (const link of document.querySelectorAll(".support-links a")) {
+    const dest = new URL(link.href);
+    dest.searchParams.set("lang", "en");
+    link.href = dest.href;
+    link.textContent = dest.hash === "#start" ? "Desktop setup" : dest.hash ? "Extension guide" : "Privacy";
+  }
+}
 const recheck = byId("recheck");
 const settings = byId("settings");
 const automatic = byId("automatic");
@@ -775,10 +785,22 @@ async function checkConnection() {
   connection.textContent = "正在检测连接…";
   connection.className = "";
   help.hidden = true;
+  setupLinks.hidden = true;
   supported = false;
   canShowProgress = false;
   renderControls();
   try {
+    // Use the browser's own platform info. A 32-bit browser can still
+    // run on x64 Windows, so don't infer OS bitness from its process.
+    const platform = await chrome.runtime.getPlatformInfo?.().catch(() => null);
+    if (platform?.os && platform.os !== "win") {
+      connection.textContent = "当前系统不支持桌面端";
+      connection.className = "error";
+      help.textContent = chrome.i18n?.getMessage?.("requiresWindows") || desktopRequired;
+      help.hidden = false;
+      setupLinks.hidden = false;
+      return;
+    }
     const { version, features } = await ping(chrome, prefs?.automatic);
     supported = features.includes("capture");
     canShowProgress = features.includes("progress");
@@ -792,9 +814,11 @@ async function checkConnection() {
     connection.textContent = "桌面端未连接";
     connection.className = "error";
     const reason = error instanceof LinkError ? error.message : "请检查桌面端的浏览器接入设置。";
-    help.textContent = (prefs?.automatic ? "当前下载仍由浏览器处理。" : "") + reason;
+    help.textContent = (prefs?.automatic ? "当前下载仍由浏览器处理。" : "") +
+      (chrome.i18n?.getMessage?.("setupHelp") || desktopRequired + reason);
     if (prefs?.automatic && feedback.className === "success") notice("");
     help.hidden = false;
+    setupLinks.hidden = false;
   } finally {
     recheck.disabled = false;
     renderControls();

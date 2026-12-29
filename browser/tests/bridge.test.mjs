@@ -691,7 +691,20 @@ test("the popup package includes only local resources with keyboard accessible c
   assert.match(html, /<title>Paperwing<\/title>/);
   assert.match(html, /<svg\b[^>]+role="img"[^>]+aria-label="Paperwing"/);
   assert.doesNotMatch(html, /<script(?![^>]+\bsrc=)|\bon(?:click|load|error)=/i);
-  for (const [, file] of html.matchAll(/(?:src|href)="([^"]+)"/g)) {
+  const helpLinks = [...html.matchAll(/<a\b[^>]*\bhref="([^"]+)"[^>]*>/g)];
+  assert.deepEqual(new Set(helpLinks.map(([, href]) => href)), new Set([
+    "https://arekan556.github.io/Paperwing/#start",
+    "https://arekan556.github.io/Paperwing/#extension",
+    "https://arekan556.github.io/Paperwing/privacy.html"
+  ]));
+  for (const [tag] of helpLinks) {
+    assert.match(tag, /target="_blank" rel="noopener noreferrer"/);
+    assert.doesNotMatch(tag, /\b(?:src|ping|download)=/);
+  }
+  // Only user-activated links can leave the package. Stylesheets, images
+  // and executable code are still required to be local.
+  const resources = html.replace(/<a\b[^>]*>/g, "");
+  for (const [, file] of resources.matchAll(/(?:src|href)="([^"]+)"/g)) {
     assert.match(file, /^(?:icons\/)?[a-z0-9]+\.(?:css|js|png)$/i);
     assert((await fixture("extension/" + file, null)).length > 0);
   }

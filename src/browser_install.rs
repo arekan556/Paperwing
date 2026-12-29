@@ -10,6 +10,33 @@ use std::{
 };
 
 const EXTENSION_ID: &str = "ibmcjdmkoiibgppmlaojiffhajnemknk";
+
+/// Only a reviewed ID embedded by the publisher can extend the trust list.
+/// Registration files are outputs of this decision, never inputs to it.
+pub(crate) fn edge_store_id() -> Option<&'static str> {
+    parse_store_id(include_str!("../browser/edge-store-id.txt"))
+}
+
+fn parse_store_id(raw: &'static str) -> Option<&'static str> {
+    let id = raw.trim();
+    (id.len() == 32 && id.bytes().all(|b| (b'a'..=b'p').contains(&b))).then_some(id)
+}
+
+fn extension_ids(store: Option<&'static str>) -> impl Iterator<Item = &'static str> {
+    std::iter::once(EXTENSION_ID).chain(store.filter(|&id| id != EXTENSION_ID))
+}
+
+fn origin_matches(origin: &str, store: Option<&'static str>) -> bool {
+    origin
+        .strip_prefix("chrome-extension://")
+        .and_then(|host| host.strip_suffix('/'))
+        .is_some_and(|caller| extension_ids(store).any(|id| caller == id))
+}
+
+pub(crate) fn trusted_extension_origin(origin: &str) -> bool {
+    origin_matches(origin, edge_store_id())
+}
+
 const MANIFEST_LIMIT: u64 = 64 * 1024;
 const EXTENSION_FILES: &[&str] = &[
     "background.js",
@@ -37,6 +64,7 @@ pub enum Browser {
 pub enum Status {
     Missing,
     Registered,
+    NeedsUpdate,
     Conflict,
     Unavailable,
 }
@@ -121,7 +149,9 @@ pub fn status(browser: Browser) -> Status {
 
 #[cfg(windows)]
 pub fn register(browser: Browser) -> Result<()> {
-    extension_dir()?;
+    if browser != Browser::Edge || edge_store_id().is_none() {
+        extension_dir()?;
+    }
     install::Host::current()?.change(&registry::User, browser, true)
 }
 
@@ -162,6 +192,20 @@ mod install {
         Foreign,
     }
 
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum HostFile {
+        Absent,
+        Current,
+        LocalOnly,
+        Foreign,
+    }
+
+    impl HostFile {
+        fn ours(self) -> bool {
+            matches!(self, Self::Current | Self::LocalOnly)
+        }
+    }
+
     pub(super) trait Registry {
         fn read(&self, browser: Browser, path: &Path) -> Result<Entry>;
         /// Recheck the value on the actual handle before writing/removing it.
@@ -169,6 +213,7 @@ mod install {
     }
 
     #[derive(Deserialize, Serialize)]
+    #[serde(deny_unknown_fields)]
     struct Manifest {
         name: String,
         description: String,
@@ -187,6 +232,7 @@ mod install {
     pub(super) struct Host {
         pub(super) exe: PathBuf,
         pub(super) dir: PathBuf,
+        pub(super) store_id: Option<&'static str>,
     }
 
     impl Host {
@@ -199,6 +245,7 @@ mod install {
             Ok(Self {
                 exe: std::env::current_exe()?,
                 dir,
+                store_id: edge_store_id(),
             })
         }
 
@@ -212,42 +259,51 @@ mod install {
                 description: "Paperwing desktop link bridge".into(),
                 path: self.exe.clone(),
                 kind: "stdio".into(),
-                allowed_origins: vec![format!("chrome-extension://{EXTENSION_ID}/")],
+                allowed_origins: extension_ids(self.store_id)
+                    .map(|id| format!("chrome-extension://{id}/"))
+                    .collect(),
             }
         }
 
-        fn ownership(&self) -> Result<Entry> {
+        fn ownership(&self) -> Result<HostFile> {
             let path = self.path();
             let meta = match fs::symlink_metadata(&path) {
-                Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Entry::Absent),
+                Err(e) if e.kind() == ErrorKind::NotFound => return Ok(HostFile::Absent),
                 Err(e) => return Err(e.into()),
                 Ok(m) => m,
             };
             if !meta.is_file() || meta.len() > MANIFEST_LIMIT {
-                return Ok(Entry::Foreign);
+                return Ok(HostFile::Foreign);
             }
             let Ok(existing) = serde_json::from_slice::<Manifest>(&read_manifest(&path)?) else {
-                return Ok(Entry::Foreign);
+                return Ok(HostFile::Foreign);
             };
             let expected = self.manifest();
-            Ok(
-                if existing.name == expected.name
-                    && matches_path(&existing.path, &expected.path)
-                    && existing.kind == expected.kind
-                    && existing.allowed_origins == expected.allowed_origins
-                {
-                    Entry::Owned
-                } else {
-                    Entry::Foreign
-                },
-            )
+            if existing.name != expected.name
+                || !matches_path(&existing.path, &expected.path)
+                || existing.kind != expected.kind
+            {
+                return Ok(HostFile::Foreign);
+            }
+            Ok(if existing.allowed_origins == expected.allowed_origins {
+                HostFile::Current
+            } else if expected.allowed_origins.len() == 2
+                && existing.allowed_origins == expected.allowed_origins[..1]
+            {
+                HostFile::LocalOnly
+            } else {
+                HostFile::Foreign
+            })
         }
 
         pub(super) fn inspect(&self, registry: &impl Registry, browser: Browser) -> Result<Status> {
             Ok(
                 match (registry.read(browser, &self.path())?, self.ownership()?) {
-                    (Entry::Foreign, _) | (_, Entry::Foreign) => Status::Conflict,
-                    (Entry::Owned, Entry::Owned) => Status::Registered,
+                    (Entry::Foreign, _) | (_, HostFile::Foreign) => Status::Conflict,
+                    (Entry::Owned, HostFile::LocalOnly) if browser == Browser::Edge => {
+                        Status::NeedsUpdate
+                    }
+                    (Entry::Owned, HostFile::Current | HostFile::LocalOnly) => Status::Registered,
                     _ => Status::Missing,
                 },
             )
@@ -260,8 +316,30 @@ mod install {
                     return Ok(());
                 }
             }
-            if self.ownership()? == Entry::Owned {
+            if self.ownership()?.ours() {
                 fs::remove_file(path)?;
+            }
+            Ok(())
+        }
+
+        fn write_manifest(&self, previous: HostFile) -> Result<()> {
+            let mut tmp = tempfile::NamedTempFile::new_in(&self.dir)?;
+            serde_json::to_writer_pretty(&mut tmp, &self.manifest())?;
+            tmp.flush()?;
+            tmp.as_file().sync_all()?;
+            match previous {
+                HostFile::Absent => {
+                    tmp.persist_noclobber(self.path())
+                        .context("无法安全地创建浏览器桥接清单")?;
+                }
+                HostFile::LocalOnly => {
+                    ensure!(
+                        self.ownership()? == HostFile::LocalOnly,
+                        "原桥接清单已更改，请刷新后重试"
+                    );
+                    tmp.persist(self.path()).context("无法更新浏览器桥接清单")?;
+                }
+                _ => anyhow::bail!("拒绝替换其他桥接清单"),
             }
             Ok(())
         }
@@ -285,33 +363,41 @@ mod install {
             let key = registry.read(browser, &path)?;
             let file = self.ownership()?;
             ensure!(
-                key != Entry::Foreign && file != Entry::Foreign,
+                key != Entry::Foreign && file != HostFile::Foreign,
                 "已有其他安装或无效的桥接配置，请先从原安装位置移除"
             );
             if install {
-                if file == Entry::Absent {
-                    let mut tmp = tempfile::NamedTempFile::new_in(&self.dir)?;
-                    serde_json::to_writer_pretty(&mut tmp, &self.manifest())?;
-                    tmp.flush()?;
-                    tmp.as_file().sync_all()?;
-                    tmp.persist_noclobber(&path)
-                        .context("无法安全地创建浏览器桥接清单")?;
+                if file == HostFile::Absent {
+                    self.write_manifest(file)?;
                 }
                 if key == Entry::Absent
                     && let Err(err) = registry.change(browser, &path, true)
                 {
-                    if file == Entry::Absent {
+                    if file == HostFile::Absent {
                         self.remove_unused(registry)
                             .context("注册失败，无法确认清单是否仍被引用")?;
                     }
                     return Err(err.context("无法写入当前用户的浏览器桥接注册"));
+                }
+                // Only an explicit Edge registration upgrades an existing
+                // local-only host. A failed key write leaves its permissions intact.
+                if browser == Browser::Edge
+                    && file == HostFile::LocalOnly
+                    && let Err(err) = self.write_manifest(file)
+                {
+                    if key == Entry::Absent {
+                        registry
+                            .change(browser, &path, false)
+                            .context("更新清单失败，无法撤销新增的桥接注册")?;
+                    }
+                    return Err(err);
                 }
             } else {
                 if key == Entry::Owned {
                     registry.change(browser, &path, false)?;
                 }
                 if let Err(err) = self.remove_unused(registry) {
-                    if key == Entry::Owned && self.ownership()? == Entry::Owned {
+                    if key == Entry::Owned && self.ownership()?.ours() {
                         registry
                             .change(browser, &path, true)
                             .context("清理失败，无法恢复原桥接注册")?;
@@ -542,6 +628,7 @@ mod tests {
         let host = Host {
             exe: root.path().join("测试 文件夹").join("Paperwing.exe"),
             dir: root.path().join("NativeMessaging"),
+            store_id: None,
         };
         let registry = Fake {
             entries: [Cell::new(Entry::Absent), Cell::new(Entry::Absent)],
@@ -549,6 +636,185 @@ mod tests {
             deny_read: Cell::new(None),
         };
         (root, host, registry)
+    }
+
+    const STORE: &str = "ponmlkjihgfedcbaponmlkjihgfedcba";
+    const LOCAL_ORIGIN: &str = "chrome-extension://ibmcjdmkoiibgppmlaojiffhajnemknk/";
+    const STORE_ORIGIN: &str = "chrome-extension://ponmlkjihgfedcbaponmlkjihgfedcba/";
+
+    #[test]
+    fn optional_store_id_is_exact_and_never_supersedes_the_bundled_id() {
+        let store = parse_store_id("  ponmlkjihgfedcbaponmlkjihgfedcba\r\n");
+        assert_eq!(store, Some(STORE));
+        assert!(origin_matches(LOCAL_ORIGIN, store));
+        assert!(origin_matches(STORE_ORIGIN, store));
+        for invalid in [
+            "",
+            " \r\n ",
+            "ponmlkjihgfedcbaponmlkjihgfedcb",
+            "ponmlkjihgfedcbaponmlkjihgfedcbaa",
+            "ponmlkjihgfedcbaponmlkjihgfedcbq",
+            "Ponmlkjihgfedcbaponmlkjihgfedcba",
+            "ponmlkjihgfedcba ponmlkjihgfedcba",
+            "ponmlkjihgfedcbaponmlkjihgfedcba\nibmcjdmkoiibgppmlaojiffhajnemknk",
+            STORE_ORIGIN,
+        ] {
+            let absent = parse_store_id(invalid);
+            assert_eq!(absent, None, "{invalid:?}");
+            assert!(origin_matches(LOCAL_ORIGIN, absent));
+            assert!(!origin_matches(STORE_ORIGIN, absent));
+        }
+        for foreign in [
+            "chrome-extension://abcdefghijklmnopabcdefghijklmnop/",
+            "chrome-extension://ponmlkjihgfedcbaponmlkjihgfedcba",
+            "chrome-extension://ponmlkjihgfedcbaponmlkjihgfedcba//",
+            "chrome-extension://ponmlkjihgfedcbaponmlkjihgfedcba/popup.html",
+            "chrome-extension://ponmlkjihgfedcbaponmlkjihgfedcba/?id=1",
+            "chrome-extension://ponmlkjihgfedcbaponmlkjihgfedcba.evil/",
+            "chrome-extension://ponmlkjihgfedcbaponmlkjihgfedcba@other/",
+            "https://ponmlkjihgfedcbaponmlkjihgfedcba/",
+            "chrome-extension://*/",
+        ] {
+            assert!(!origin_matches(foreign, store), "{foreign}");
+        }
+    }
+
+    #[test]
+    fn matching_store_id_writes_a_single_origin() -> Result<()> {
+        let (_root, mut host, reg) = setup();
+        host.store_id = parse_store_id(EXTENSION_ID);
+        assert_eq!(host.store_id, Some(EXTENSION_ID));
+        host.change(&reg, Edge, true)?;
+        let manifest: serde_json::Value = serde_json::from_slice(&fs::read(host.path())?)?;
+        assert_eq!(
+            manifest["allowed_origins"],
+            serde_json::json!([LOCAL_ORIGIN])
+        );
+        assert_eq!(host.inspect(&reg, Edge)?, Status::Registered);
+        Ok(())
+    }
+
+    #[test]
+    fn existing_local_registration_upgrades_only_on_request() -> Result<()> {
+        let (_root, mut host, reg) = setup();
+        host.change(&reg, Chrome, true)?;
+        host.change(&reg, Edge, true)?;
+        let local = fs::read(host.path())?;
+        host.store_id = Some(STORE);
+        assert_eq!(host.inspect(&reg, Chrome)?, Status::Registered);
+        assert_eq!(host.inspect(&reg, Edge)?, Status::NeedsUpdate);
+        host.change(&reg, Chrome, true)?;
+        assert_eq!(fs::read(host.path())?, local);
+        reg.deny_write.set(true); // Both keys already point at this manifest.
+        host.change(&reg, Edge, true)?;
+        let upgraded = fs::read(host.path())?;
+        let json: serde_json::Value = serde_json::from_slice(&upgraded)?;
+        assert_eq!(
+            json["allowed_origins"],
+            serde_json::json!([LOCAL_ORIGIN, STORE_ORIGIN])
+        );
+        assert_eq!(host.inspect(&reg, Edge)?, Status::Registered);
+        host.change(&reg, Edge, true)?;
+        reg.deny_write.set(false);
+        host.change(&reg, Edge, false)?;
+        assert_eq!(fs::read(host.path())?, upgraded);
+        assert_eq!(host.inspect(&reg, Chrome)?, Status::Registered);
+        host.change(&reg, Chrome, false)?;
+        assert!(!host.path().exists());
+        Ok(())
+    }
+
+    #[test]
+    fn local_only_edge_registration_can_be_removed_without_upgrading() -> Result<()> {
+        let (_root, mut host, reg) = setup();
+        host.change(&reg, Edge, true)?;
+        host.store_id = Some(STORE);
+        assert_eq!(host.inspect(&reg, Edge)?, Status::NeedsUpdate);
+        host.change(&reg, Edge, false)?;
+        assert!(!host.path().exists());
+        assert_eq!(host.inspect(&reg, Edge)?, Status::Missing);
+        host.change(&reg, Edge, true)?;
+        let json: serde_json::Value = serde_json::from_slice(&fs::read(host.path())?)?;
+        assert_eq!(
+            json["allowed_origins"],
+            serde_json::json!([LOCAL_ORIGIN, STORE_ORIGIN])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn concurrent_manifest_change_preserves_other_owner_and_rolls_back_new_key() -> Result<()> {
+        struct ConcurrentRegistration(Fake);
+        impl Registry for ConcurrentRegistration {
+            fn read(&self, browser: Browser, path: &Path) -> Result<Entry> {
+                self.0.read(browser, path)
+            }
+            fn change(&self, browser: Browser, path: &Path, install: bool) -> Result<()> {
+                self.0.change(browser, path, install)?;
+                if install {
+                    fs::write(path, b"other registration")?;
+                }
+                Ok(())
+            }
+        }
+        let (_root, mut host, reg) = setup();
+        host.change(&reg, Chrome, true)?;
+        host.store_id = Some(STORE);
+        let reg = ConcurrentRegistration(reg);
+        assert!(host.change(&reg, Edge, true).is_err());
+        let path = host.path();
+        assert_eq!(fs::read(&path)?, b"other registration");
+        assert_eq!(reg.read(Edge, &path)?, Entry::Absent);
+        assert_eq!(reg.read(Chrome, &path)?, Entry::Owned);
+        Ok(())
+    }
+
+    #[test]
+    fn failed_registration_and_legacy_uninstall_do_not_expand_permissions() -> Result<()> {
+        let (_root, mut host, reg) = setup();
+        host.change(&reg, Chrome, true)?;
+        let old = fs::read(host.path())?;
+        host.store_id = Some(STORE);
+        reg.deny_write.set(true);
+        assert!(host.change(&reg, Edge, true).is_err());
+        assert_eq!(fs::read(host.path())?, old);
+        reg.deny_write.set(false);
+        host.change(&reg, Chrome, false)?;
+        assert!(!host.path().exists());
+        Ok(())
+    }
+
+    #[test]
+    fn migration_rejects_foreign_paths_and_noncanonical_origin_lists() -> Result<()> {
+        let (_root, mut host, reg) = setup();
+        host.change(&reg, Edge, true)?;
+        let original: serde_json::Value = serde_json::from_slice(&fs::read(host.path())?)?;
+        host.store_id = Some(STORE);
+        for origins in [
+            vec![],
+            vec![STORE_ORIGIN],
+            vec![LOCAL_ORIGIN, LOCAL_ORIGIN],
+            vec![LOCAL_ORIGIN, STORE_ORIGIN, "chrome-extension://unknown/"],
+            vec![
+                LOCAL_ORIGIN,
+                "chrome-extension://abcdefghijklmnopabcdefghijklmnop/",
+            ],
+            vec![LOCAL_ORIGIN],
+        ] {
+            let mut altered = original.clone();
+            if origins == [LOCAL_ORIGIN] {
+                altered["path"] = "D:\\Other\\Paperwing.exe".into();
+            }
+            altered["allowed_origins"] = serde_json::json!(origins);
+            let before = serde_json::to_vec(&altered)?;
+            fs::write(host.path(), &before)?;
+            assert_eq!(host.inspect(&reg, Edge)?, Status::Conflict);
+            assert!(host.change(&reg, Edge, true).is_err());
+            assert!(host.change(&reg, Edge, false).is_err());
+            assert_eq!(fs::read(host.path())?, before);
+            assert_eq!(reg.entries[Edge as usize].get(), Entry::Owned);
+        }
+        Ok(())
     }
 
     #[test]

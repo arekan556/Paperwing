@@ -21,7 +21,7 @@ class Element {
   get rings() { return this.all.filter(node => node.role === "progressbar"); }
 }
 
-async function popup(t, entries, progress, support = true) {
+async function popup(t, entries, progress, support = true, runtime = {}) {
   const html = await readFile(new URL("../extension/popup.html", import.meta.url), "utf8");
   const nodes = Object.fromEntries([...html.matchAll(/ id="([^"]+)"([^>]*)/g)].map(([, id, attrs]) =>
     [id, Object.assign(new Element(), { hidden: attrs.includes("hidden") })]));
@@ -39,7 +39,8 @@ async function popup(t, entries, progress, support = true) {
         if (msg.op === "ping") return { ok: true, version: "1.0.0",
           features: support ? ["draft", "capture", "progress"] : ["draft", "capture"] };
         return progress(msg);
-      }
+      },
+      ...runtime
     },
     tabs: { query: async () => [] },
     permissions: { contains: async () => false, onRemoved: { addListener() {} } },
@@ -66,6 +67,34 @@ async function popup(t, entries, progress, support = true) {
     }
   };
 }
+
+test("unsupported hosts see the desktop requirement before a native message is sent", async t => {
+  const { nodes, messages } = await popup(t, [], () => {}, true, { getPlatformInfo: async () => ({os: "mac"}) });
+  assert.match(nodes.help.textContent, /Windows x64/);
+  assert.equal(nodes["setup-links"].hidden, false);
+  assert.equal(nodes.automatic.disabled, true);
+  assert.deepEqual(messages, []);
+});
+
+test("connection help discloses Windows x64 and disappears on a successful retry", async t => {
+  let online = false;
+  const {nodes} = await popup(t, [], () => {}, true, {
+    getPlatformInfo: async () => ({os: "win", arch: "x86-64"}),
+    sendNativeMessage: async () => {
+      if (!online) throw new Error("untrusted host response");
+      return {ok: true, version: "1.0.0", features: ["draft", "capture"]};
+    }
+  });
+  assert.equal(nodes["setup-links"].hidden, false);
+  assert.match(nodes.help.textContent, /Windows x64/);
+  assert.doesNotMatch(nodes.help.textContent, /untrusted/);
+  online = true;
+  await nodes.recheck.click();
+  await settle();
+  assert.equal(nodes["setup-links"].hidden, true);
+  assert.equal(nodes.help.hidden, true);
+  assert.equal(nodes.connection.className, "success");
+});
 
 test("the popup shows distinct decisions and an accessible ring only for an actual measured transfer", async t => {
   const at = Date.now();

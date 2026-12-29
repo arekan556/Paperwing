@@ -1,5 +1,7 @@
 # Paperwing 离线发布指南
 
+发布 Microsoft Edge 商店版扩展时，请另行按[商店打包和联调步骤](EDGE-ADDONS.md)处理。下述发布流程中的扩展 ZIP 供用户手动加载。
+
 在 Windows x64 发布机上，从项目根目录运行 [prepare-release.ps1](../prepare-release.ps1)。它会在本地创建一个可供上传的新目录，不会上传文件、注册浏览器扩展、生成新密钥或修改系统级环境变量。只需本地便携目录时，可运行 [package-windows.ps1](../package-windows.ps1)，默认生成 `dist\Paperwing\Paperwing.exe` 和配套文件。
 
 **Paperwing 1.0** 对应仓库 [arekan556/Paperwing](https://github.com/arekan556/Paperwing)、发布标签 [v1.0.0](https://github.com/arekan556/Paperwing/releases/tag/v1.0.0) 和清单版本 `1.0.0`。首发省略 `-Base`，只生成完整更新包。保留这次正式分发的桌面 ZIP 和校验值，供下一版制作增量包。已有本机配置的用户可按[便携版说明](../PORTABLE.md#保留已有设置和任务)保留任务和浏览器设置。

@@ -18,6 +18,7 @@ use std::{
 use url::Url;
 use uuid::Uuid;
 
+#[cfg(test)]
 const ORIGIN: &str = "chrome-extension://ibmcjdmkoiibgppmlaojiffhajnemknk/";
 const MAX_BYTES: usize = 128 * 1024;
 const MAX_LINKS: usize = 100;
@@ -389,7 +390,10 @@ fn enqueue(
     input: impl Read,
     launch: impl FnOnce() -> Result<()>,
 ) -> Result<Value> {
-    ensure!(origin == ORIGIN && profile.is_absolute(), "拒绝未知来源");
+    ensure!(
+        crate::browser_install::trusted_extension_origin(origin) && profile.is_absolute(),
+        "拒绝未知来源"
+    );
     let bytes = read_frame(input)?;
     ensure!(
         bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{'),
@@ -714,6 +718,33 @@ mod tests {
         }
         Ok(())
     }
+    #[test]
+    fn native_host_only_responds_to_exact_compiled_extension_origins() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let ping = packet(json!({
+            "op":"ping", "browser":"edge", "version":"1.0.0", "automatic":false
+        }));
+        let send =
+            |origin: &str| enqueue(root.path(), origin, &ping[..], || panic!("must not launch"));
+        let store = crate::browser_install::edge_store_id();
+        for id in [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        ] {
+            if Some(id) != store {
+                assert!(send(&format!("chrome-extension://{id}/")).is_err());
+            }
+        }
+        assert!(send(&format!("{ORIGIN}popup.html")).is_err());
+        assert!(send(&format!("{ORIGIN}?id=1")).is_err());
+        assert!(!root.path().join("bridge").exists());
+        assert_eq!(send(ORIGIN)?["ok"], true);
+        if let Some(id) = store {
+            assert_eq!(send(&format!("chrome-extension://{id}/"))?["ok"], true);
+        }
+        Ok(())
+    }
+
     #[test]
     fn rejects_foreign_origins_and_untrusted_drafts_before_any_launch() -> Result<()> {
         let root = tempfile::tempdir()?;

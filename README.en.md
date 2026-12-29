@@ -73,13 +73,13 @@
 
 ## Connect Edge or Chrome
 
-The desktop app works on its own. With the extension installed, you can right-click a link to send it to Paperwing. The standalone extension ZIP also requires a connection to the desktop app.
+The desktop app works on its own. To send links from your browser, **load the current public extension manually** and connect it to Paperwing on the same PC. To avoid duplicate handoffs, never enable both the unpacked and store versions in the same browser profile.
 
 1. In Paperwing, open **设置 → 浏览器扩展** (Settings → Browser extension). Find your browser, click **注册连接** (Register connection), then **打开扩展目录** (Open extension folder).
-2. Open your browser's extensions page, enable Developer mode, click **Load unpacked** and select the folder you just opened.
-3. Click the Paperwing icon in the browser toolbar and check for **已连接** (Connected).
+2. Open `edge://extensions/` or `chrome://extensions/`, enable Developer mode and choose **Load unpacked**. Select the folder you just opened. If you downloaded the separate extension ZIP, extract it and select the folder containing `manifest.json`.
+3. Click the Paperwing toolbar icon and check for **已连接** (Connected). You can now right-click a link to send it to Paperwing.
 
-Both of these options are off by default. You can enable either one separately.
+Both options are off by default. Each requires separate permission in **接管设置** (Handoff settings). You can turn either one off at any time. See the [extension privacy policy](https://arekan556.github.io/Paperwing/privacy.html?lang=en).
 
 - **网页资源悬浮栏 (Resource panel).** Filter files by name, type and size. Selections carry over between pages of results. Paperwing flags missing parts of split archives.
 - **自动接管下载 (Automatic handoff).** Review eligible public HTTPS file links in Paperwing. Your browser keeps downloading until the app accepts a task. It also keeps any downloads you skip or cancel. The extension doesn't forward login credentials.
