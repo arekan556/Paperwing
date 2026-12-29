@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1720" height="540" viewBox="0 0 1720 540" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="horizon" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#add7ff"/><stop offset=".58" stop-color="#d5edff"/><stop offset="1" stop-color="#fbfdff"/>
+    </linearGradient>
+    <linearGradient id="crest" x1=".35" y1="0" x2=".75" y2=".87">
+      <stop stop-color="#fff"/><stop offset=".35" stop-color="#f3faff"/><stop offset="1" stop-color="#98ccff"/>
+    </linearGradient>
+    <linearGradient id="shade" x1=".2" y1="0" x2=".35" y2="1">
+      <stop stop-color="#70b0fe"/><stop offset=".5" stop-color="#92caff"/><stop offset="1" stop-color="#d0ecff"/>
+    </linearGradient>
+    <linearGradient id="snow" x1="0" y1=".1" x2=".5" y2=".94">
+      <stop stop-color="white"/><stop offset=".6" stop-color="#deeeff"/><stop offset="1" stop-color="#98d3ff"/>
+    </linearGradient>
+    <linearGradient id="blues" x1=".55" y1=".03" x2=".91" y2="1">
+      <stop stop-color="#388cf0"/><stop offset=".47" stop-color="#87b9fb"/><stop offset="1" stop-color="#9587f5"/>
+    </linearGradient>
+    <linearGradient id="mist" x2="0" y2="1">
+      <stop stop-color="#f5fcff" stop-opacity="0"/><stop offset=".63" stop-color="#eef9ff" stop-opacity=".93"/><stop offset="1" stop-color="#f6fbff"/>
+    </linearGradient>
+    <linearGradient id="wisp" x2="1" y2="0">
+      <stop stop-color="#fff" stop-opacity="0"/><stop offset=".48" stop-color="#fff" stop-opacity=".95"/><stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="skyline" x1="0" x2="1" y1=".25" y2=".5">
+      <stop stop-color="#c9e6ff"/><stop offset=".37" stop-color="#fff"/><stop offset=".65" stop-color="#f8fdff"/><stop offset=".9" stop-color="#dbf2ff"/><stop offset="1" stop-color="#b3dfff"/>
+    </linearGradient>
+    <g id="ridge" stroke-linejoin="round">
+      <path fill="url(#horizon)" d="M0 201 86 163 112 157 158 130 237 163 282 137 313 143 383 118 411 119 471 86 504 101 554 111 641 160 704 150 830 196 910 176 1086 202 1147 157 1183 162 1240 105 1294 112 1367 80 1417 112 1446 109 1574 171 1654 131 1720 152V540H0Z"/>
+      <path fill="#fff" fill-opacity=".85" d="m237 163 45-26-18 18 49-12-9 11 79-36-12 18 40-17 60-33-31 28 11-2-34 33 87-44 50 10 87 49-164-19-67 19Zm1012-54 45 3 73-32-28 28 12-21-68 58 18-20-71 38 17-23-65 23 58-58Zm118-29 40 28-14-3 53 4 77 39-109-17 7-11-34-6Z"/>
+      <path fill="url(#skyline)" d="m0 211 161-20 175 25 231-56 173 18 260-23 220 29 226-36 167 40 107-10v362H0Z"/>
+    </g>
+  </defs>
+  <use href="#ridge" opacity=".8"/>
+  <path fill="url(#wisp)" d="M96 161q195 27 529-16-239 61-529 16Zm1043-6q125 11 309-13-161 34-309 13Z"/>
+  <!-- The snow line and shadow planes meet at a shared ridge on each side. -->
+  <path fill="url(#crest)" d="M0 120 55 91 75 85 122 43 197 112 246 128 303 177 352 183 378 165 495 235 601 302 0 425Z"/>
+  <path fill="url(#shade)" d="M0 120 55 91 75 85 122 43 98 119 107 117 72 189 108 170 65 240 0 261Z"/>
+  <path fill="#a8d3ff" d="m122 43-9 66 17-7 2 39 86 107-65-43-40-78-41 62 35-72-9 2Z"/>
+  <path fill="#fff" d="m122 43 75 69 49 16 57 49-66-34-25 4-21-22-16 6-14-33-10-4-12-26-26 41Zm-47 42 47-42-55 63-21 6-35 8 44-29Z"/>
+  <path fill="#e2f6ff" d="m122 43 63 64 7-1 20 41-21-22-16 6-14-33-10-4Z"/>
+  <path fill="#a8ceff" d="m132 141 60 54-30-53 70 59 16 6 55-30-17 46 33-12 59-46-22 45 18 1-28 41 71-31 66 61-265-34Z"/>
+  <path fill="url(#snow)" d="m303 177 49 6 26-18 117 70-120-24-19-1 22-45-59 46-33 12Z"/>
+  <g opacity=".93">
+    <path fill="url(#snow)" d="M1172 278 1333 143 1391 153 1449 125 1465 128 1504 94 1522 91 1589 16 1640 52 1669 59 1720 112V461L1152 321Z"/>
+    <path fill="url(#shade)" d="m1589 16 51 36 29 7 51 53v203l-206-22 44-94 49-27-23-44 22 7-14-45 18 8Z"/>
+    <path fill="#fff" d="m1589 16-67 75-18 3-39 34-16-3-58 28-58-10 58 33 46-32 45 4 43-32 9-23 26-17Z"/>
+    <path fill="#b2d9ff" d="m1589 16-29 60-26 17 21-13-30 48-68 76-65 29 53-33 36-52-21 32-94 27 54-34-61 19-31-11-127 93 132-131 58 33 46-32 45 4 43-32 9-23 26-17Z"/>
+    <path fill="#e2f4ff" d="m1589 16 43 49 17 5 23 21-9 15 41 31-65-27-5-19-24 7Zm0 0-4 113-53 54 9-29-26 13 20-39 30-48Z"/>
+    <path fill="#84b9f8" d="m1589 16 21 82-18-8 14 45-22-7 23 44-66 20 27-44 17-19Z"/>
+    <path fill="#91bef6" d="m1720 112-51-53-9 2 43 53-18-3 35 66Z"/>
+  </g>
+  <path fill="url(#wisp)" d="M-120 195Q176 222 448 198 141 253-120 195ZM1327 220q191-53 460-71-156 55-460 71Z"/>
+  <path fill="url(#horizon)" d="M0 229 132 188 193 218 211 215 265 234 319 197 347 205 511 261 1004 323 1397 218 1447 186 1503 201 1563 192 1655 142 1720 159V540H0Z"/>
+  <path fill="url(#shade)" d="m0 205 82-50 32 19 61 58 75 61 115 18 73 42L0 432Zm1720-34-80-61-64 60-63 13-50 51-197 89 454 125Z"/>
+  <path fill="#e2f4ff" d="m82 155 32 19 61 58 75 61-32-8-84-44 23 1Zm1558-45-64 60-63 13-50 51 73-32 48-8 14-27Z"/>
+  <path fill="url(#blues)" opacity=".75" d="m0 205 82-50-61 87 35-6-18 50-38 20Zm1720-34-80-61 24 84-22 13 78 62ZM0 243l67-24 80 37 17 20 58 8 135 51 127 56-484 20Zm1720-26-122 27-92 62-129 48-89 74 432 6Z"/>
+  <path fill="url(#snow)" d="m0 266 67-47-42 67 16 18-41 46Zm1720-37-122 15-92 62 91-37 53 7Z"/>
+  <path fill="url(#mist)" d="M0 205h1720v335H0Z"/>
+</svg>
