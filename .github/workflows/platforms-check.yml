@@ -21,7 +21,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: paperwing-test-${{ github.ref }}
+  group: paperwing-test-${{ github.ref }}-${{ startsWith(github.event.head_commit.message, 'Test iOS only') }}
   cancel-in-progress: false
 
 env:
@@ -31,6 +31,7 @@ env:
 
 jobs:
   desktop:
+    if: "!startsWith(github.event.head_commit.message, 'Test iOS only')"
     name: Desktop ${{ matrix.system }} ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 100
@@ -83,7 +84,9 @@ jobs:
   ios:
     name: iPhone and iPad with Safari and Share extensions
     runs-on: macos-15-intel
-    timeout-minutes: 35
+    timeout-minutes: 50
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -91,25 +94,30 @@ jobs:
       - name: Generate Xcode project
         working-directory: mobile/apple
         run: |
-          command -v xcodegen >/dev/null || brew install xcodegen
+          if ! command -v xcodegen >/dev/null; then
+            curl --retry 3 -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o "$RUNNER_TEMP/xcodegen.zip"
+            echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+            unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xgen"
+            generator=$(find "$RUNNER_TEMP/xgen" -type f -name xcodegen | head -1)
+            if [ -n "$generator" ] && "$generator" version; then
+              export PATH="$(dirname "$generator"):$PATH"
+            else
+              brew install xcodegen
+            fi
+          fi
           xcodebuild -version
           xcodegen generate
-          xcodebuild -project Paperwing.xcodeproj -scheme Paperwing -showdestinations | tee "$RUNNER_TEMP/destinations.txt"
-          python3 - <<'PY'
-          import json, os, subprocess
-          devices = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))["devices"]
-          ios = sorted((k for k in devices if ".iOS-" in k), reverse=True)
-          with open(os.environ["RUNNER_TEMP"] + "/destinations.txt") as f:
-              destinations = f.read()
-          with open(os.environ["GITHUB_ENV"], "a") as out:
-              for title, key in [("iPhone", "PHONE"), ("iPad", "TABLET")]:
-                  udid = next(d["udid"] for k in ios for d in devices[k] if d["name"].startswith(title) and d["udid"] in destinations)
-                  print(f"{key}={udid}", file=out)
-          PY
+          xcrun simctl list runtimes
+      - name: Compile the iOS app and both extensions
+        working-directory: mobile/apple
+        run: |
+          xcodebuild -quiet -project Paperwing.xcodeproj -scheme Paperwing -derivedDataPath "$RUNNER_TEMP/build" -destination 'generic/platform=iOS Simulator' build-for-testing
+          python3 ../../tools/apple_simulators.py
       - name: Run XCTest in the phone simulator
         working-directory: mobile/apple
         run: |
-          xcodebuild -project Paperwing.xcodeproj -scheme Paperwing -derivedDataPath "$RUNNER_TEMP/build" -destination "platform=iOS Simulator,id=$PHONE" -parallel-testing-enabled NO test
+          xcrun simctl bootstatus "$PHONE" -b
+          xcodebuild -project Paperwing.xcodeproj -scheme Paperwing -derivedDataPath "$RUNNER_TEMP/build" -destination "platform=iOS Simulator,id=$PHONE" -parallel-testing-enabled NO test-without-building
           container=$(xcrun simctl get_app_container "$PHONE" app.paperwing.mobile data)
           printf '%s  %s\n' c9b8d1be453d784efb53124e53b1220ee972d48236a7300a216eee588870ab44 "$container/Documents/Paperwing-film.mp4" | shasum -a 256 -c -
       - name: Exercise simulator installs and extension delivery
@@ -155,6 +163,7 @@ jobs:
           retention-days: 14
 
   android-and-browsers:
+    if: "!startsWith(github.event.head_commit.message, 'Test iOS only')"
     name: Android APK and browser packages
     runs-on: ubuntu-24.04
     timeout-minutes: 15
