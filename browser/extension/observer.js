@@ -1,7 +1,7 @@
 // Optional, persistent on-page picker. Resource URLs never enter disk storage.
 // Keep the user's browsing tab, Chromium document ID and accepted rows together.
-import { candidate, sendLinks, visibleMedia } from "./common.js";
-import { preferences } from "./capture.js";
+import { candidate, inspectLink, MAX_LINKS, prepare, visibleMedia } from "./common.js";
+import { preferences, sendTrackedLinks } from "./capture.js";
 
 const SCRIPT = "peregrine-resources";
 const PAGES = ["https://*/*", "http://*/*"];
@@ -33,23 +33,32 @@ function header(info, name) {
 export function signal(info, priorMatch = false) {
   if (!info || info.tabId < 0 || info.frameId !== 0 || !info.documentId ||
       info.method !== "GET" || info.incognito || (info.documentLifecycle && info.documentLifecycle !== "active") ||
-      !web(info.initiator) || typeof info.url !== "string" || info.url.length > 4096 || !web(info.url)) return;
-  const url = new URL(info.url);
+      !web(info.initiator) || typeof info.url !== "string" || info.url.length > 4096 ||
+      !/^https?:\/\//i.test(info.url)) return;
+  const link = inspectLink(info.url);
+  if (!link) return;
+  const url = new URL(link.url);
   url.hash = "";
   let path;
   try { path = decodeURIComponent(url.pathname); } catch { return; }
+  if (/\.(?:mpd|m3u8)$/i.test(path) &&
+      /(?:^|[./_-])(?:encrypted|cbcs|cenc|drm|widevine|playready|fairplay)(?:[./_-]|$)/i.test(path)) return;
   if (/[\x00-\x1f\x7f\\]|%[0-9a-f]{2}|(?:^|[\/;])(?:private|users?|profile|accounts?|session(?:id)?|jsessionid|token|access[-_]?token|api[-_]?key|auth(?:orization)?|password|signature|cookies?|credentials?|keys?|licen[sc]e|drm)(?:[=/.;_-]|$)/i.test(path)) return;
   // This is only a hint for the document's local scanner. Keep neither query
   // tokens nor request/response headers. Only public selectors survive.
   for (const [key, value] of url.searchParams) {
+    if (/^(?:file|filename|download)$/i.test(key) && link.kind &&
+        /^[\p{L}\p{N}_ .()-]{1,96}$/u.test(value) && !value.includes("..")) continue;
     if (!/^(?:id|v|ver|version|quality|res|resolution|lang|format|type|size|ext|codec|bitrate|width|height|video_id)$/i.test(key) ||
         !/^[\w.-]{1,48}$/.test(value)) return;
   }
   if (/(?:^|\/)(?:keys?|licen[cs]e|drm|tracking|token|password|auth|session|signature)(?:[=/._-]|$)/i.test(url.pathname) ||
-      /\.(?:m4s|m4f|ts|mpd|key|cbcs|cmfv|cmfa|ism|isc|frag|part|vtt\.map)$/i.test(url.pathname)) return;
+      /\.(?:m4s|m4f|ts|key|cbcs|cmfv|cmfa|ism|isc|frag|part|vtt\.map)$/i.test(url.pathname)) return;
   const mime = header(info, "content-type").split(";")[0].toLowerCase().trim().slice(0, 96);
-  if (!priorMatch && !/^(?:audio\/|video\/|text\/vtt|application\/(?:pdf|zip|x-7z-compressed|x-msdownload|x-msi|x-subrip|ttml\+xml|vnd\.microsoft\.portable-executable|octet-stream|vnd\.apple\.mpegurl|x-mpegurl))/.test(mime)
-      && !/\.(?:mp4|webm|mp3|mkv|mov|avi|m4a|flac|wav|ogg|vtt|srt|m3u8|exe|msi|msix|apk|pkg|dmg|iso|torrent|pdf|zip|7z|rar|tar|gz|xz|bz2)$/i.test(url.pathname)) return;
+  // A first error or HTML response must veto any named file the DOM scanner
+  // recognizes, even if Resource Timing has hidden the status across origins.
+  if (!priorMatch && !link.kind &&
+      !/^(?:audio\/|video\/|text\/vtt|application\/(?:pdf|zip|x-7z-compressed|x-msdownload|x-msi|x-subrip|ttml\+xml|vnd\.microsoft\.portable-executable|octet-stream|vnd\.apple\.mpegurl|x-mpegurl))/.test(mime)) return;
   const status = info.statusCode;
   const range = status === 206 && /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(header(info, "content-range"));
   const size = range && +range[1] <= +range[2] && +range[2] < +range[3] ? range[3] :
@@ -100,7 +109,10 @@ export function observePages(api) {
     if (!hint) return;
     const state = page(event.tabId, event.documentId);
     state.hints.delete(hint.url);
-    if (state.hints.size >= MAX_EVENTS) state.hints.delete(state.hints.keys().next().value);
+    if (state.hints.size >= MAX_EVENTS) {
+      state.hints.delete(state.hints.keys().next().value);
+      state.limited = true;
+    }
     state.hints.set(hint.url, hint);
     if (state.timer) return;
     state.timer = setTimeout(() => {
@@ -174,7 +186,7 @@ export function observePages(api) {
     return syncing;
   }
 
-  async function scan(action, documentId, pageUrl) {
+  async function scan(action, documentId, pageUrl, view, protocolClicks = false) {
     const { tabId, generation } = action;
     const current = () => active && generation === epoch && !action.stale;
     const { automatic, rules, invalid } = await preferences(api);
@@ -191,22 +203,53 @@ export function observePages(api) {
     const hints = prior && prior.id === documentId ? [...prior.hints.values()] : [];
     // A document-targeted injection cannot accidentally inspect its successor.
     const target = documentId ? { tabId, documentIds: [documentId] } : { tabId };
-    const [frame] = await api.scripting.executeScript({ target, func: visibleMedia, args: [true, null, hints] });
+    let options = true;
+    if (view != null) {
+      if (typeof view !== "object" || typeof (view.query ?? "") !== "string" || view.query?.length > 128) return inactive();
+      const selected = view.selected ?? [];
+      if (!Array.isArray(selected) || selected.length > MAX_LINKS || selected.some(link =>
+          typeof link !== "string" || link.length > 8192 || candidate(link) !== link)) return inactive();
+      if (selected.length && prepare(selected.join("\n")).links.length !== selected.length) return inactive();
+      options = { query: view.query, page: view.page, size: view.size, kind: view.kind, selected,
+        verify: view.verify === true, intercepted: view.intercepted === true, excluded: rules.excluded,
+        automatic: protocolClicks && automatic, resetMissing: view.resetMissing === true, pageUrl };
+    }
+    const [frame] = await api.scripting.executeScript({ target, func: visibleMedia, args: [options, null, hints] });
     if (!current() || !frame || frame.frameId !== 0 || !frame.documentId ||
-        (documentId && frame.documentId !== documentId) || !Array.isArray(frame.result)) return inactive();
-    const rows = frame.result.slice(0, 100).filter(entry => {
+        (documentId && frame.documentId !== documentId)) return inactive();
+    const data = frame.result;
+    if (view && (!Array.isArray(data?.kept) || data.kept.some(i =>
+      !Number.isInteger(i) || i < 0 || i >= options.selected.length))) return inactive();
+    if (options.verify) {
+      if (!await hasOverlay(api) || !current()) return inactive();
+      return { ok: true, kept: data.kept, intercept: automatic, documentId: frame.documentId };
+    }
+    const entries = view ? data.rows : data;
+    if (!Array.isArray(entries)) return inactive();
+    const rows = entries.slice(0, MAX_LINKS).filter(entry => {
       const raw = entry?.url;
       return !!candidate(raw) && (!/^https?:/i.test(raw) || eligible(raw, rules));
     });
     const state = page(tabId, frame.documentId);
-    if (state.count !== rows.length) {
-      state.count = rows.length;
+    const count = view ? data.total : rows.length;
+    if (!Number.isSafeInteger(count) || count < rows.length) return inactive();
+    if (state.count !== count) {
+      state.count = count;
       await Promise.allSettled([
         api.action.setBadgeBackgroundColor({ tabId, color: "#166bff" }),
-        api.action.setBadgeText({ tabId, text: rows.length ? String(rows.length) : "" })
+        api.action.setBadgeText({ tabId, text: count ? String(count) : "" })
       ]);
     }
-    return current() ? { ok: true, rows, intercept: automatic } : inactive();
+    if (!current()) return inactive();
+    const response = { ok: true, rows, intercept: automatic };
+    if (options.automatic && Array.isArray(data.anchors)) response.anchors = data.anchors;
+    if (view) {
+      const limitNote = [data.limitNote, state.limited ? "最近 100 条响应" : ""].filter(Boolean).join("、");
+      Object.assign(response, { total: count, found: data.found, kinds: data.kinds, kind: data.kind,
+        page: data.page, pages: data.pages, limited: !!limitNote, limitNote, kept: data.kept,
+        documentId: frame.documentId });
+    }
+    return response;
   }
 
   async function dispatch(message, sender, action) {
@@ -217,24 +260,26 @@ export function observePages(api) {
       await syncing;
       const [tab] = await api.tabs.query({ active: true, currentWindow: true });
       if (!tab || tab.incognito || message.tabId !== tab.id || !web(tab.url)) return inactive();
-      return scan(action, null, tab.url);
+      if (message.documentId != null && (typeof message.documentId !== "string" || !message.documentId)) return inactive();
+      return scan(action, message.documentId, tab.url, message.view);
     }
     const tab = sender.tab?.id;
     if (!Number.isInteger(tab) || tab < 0 || !sender.documentId || sender.frameId !== 0 ||
         !web(sender.url) || ![SCAN, SEND].includes(message.op)) return inactive();
     await syncing;
     if (!active) return inactive();
-    const result = await scan(action, sender.documentId, sender.url);
-    if (!result.ok || message.op === SCAN) return result;
-    if (message.intercepted === true && !result.intercept) return inactive();
+    if (message.op === SCAN) return scan(action, sender.documentId, sender.url, message.view, true);
     const { links } = message;
-    if (!Array.isArray(links) || !links.length || links.length > 100) return inactive();
-    const valid = new Set(result.rows.flatMap(row => [row.url, row.pairedEd2k].filter(Boolean)));
+    if (!Array.isArray(links) || !links.length || links.length > MAX_LINKS) return inactive();
+    const intercepted = message.intercepted === true;
+    if (intercepted && links.length !== 1) return inactive();
+    const result = await scan(action, sender.documentId, sender.url, { selected: links, verify: true, intercepted });
     // The UI cannot forward a fabricated link, even if the page changes while
     // the list is open. Only rows still present in this exact document qualify.
-    if (links.some(url => typeof url !== "string" || !valid.has(url)) ||
+    if (!result.ok || (intercepted && !result.intercept) || result.kept.length !== links.length ||
+        result.kept.some((index, i) => index !== i) ||
         !await hasOverlay(api) || !active || action.stale || action.generation !== epoch) return inactive();
-    return { ok: true, count: await sendLinks(links.join("\n"), api.runtime) };
+    return { ok: true, count: await sendTrackedLinks(links.join("\n"), api) };
   }
 
   api.runtime.onMessage.addListener((message, sender, respond) => {

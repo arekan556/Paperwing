@@ -15,10 +15,7 @@ fn item(root: &Path) -> Submission {
 }
 
 fn request(root: &Path, receipt: &str) -> Request {
-    Request::Capture {
-        receipt: receipt.into(),
-        item: item(root),
-    }
+    Request::ReceiveBatch(vec![row(root, SOURCE, &[receipt])])
 }
 
 fn draft(root: &Path) -> Result<String> {
@@ -58,7 +55,7 @@ fn incoming_magnet_selection_claims_original_and_commits_only_selected_files() -
     // added alongside one must still receive its own exact receipt.
     let receipt = draft_for(root, SOURCE)?;
     let mut submit = row(root, original, &[]);
-    submit.0.files = Some(vec![0, 2, 3]);
+    submit.item.files = Some(vec![0, 2, 3]);
     journal.edit(
         Request::ReceiveBatch(vec![submit, row(root, SOURCE, &[&receipt])]),
         &tx,
@@ -96,7 +93,7 @@ fn incoming_magnet_selection_rejects_empty_or_duplicate_rows_before_dispatch() -
             "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
             &[],
         );
-        submit.0.files = Some(files);
+        submit.item.files = Some(files);
         journal.edit(Request::ReceiveBatch(vec![submit]), &tx)?;
         assert!(engine.try_recv().is_err());
         check_batch_result(&updates, 0, true);
@@ -104,14 +101,15 @@ fn incoming_magnet_selection_rejects_empty_or_duplicate_rows_before_dispatch() -
     Ok(())
 }
 
-fn row(root: &Path, source: &str, receipts: &[&str]) -> (Submission, Vec<String>) {
-    (
-        Submission {
+fn row(root: &Path, source: &str, receipts: &[&str]) -> IncomingTask {
+    IncomingTask {
+        item: Submission {
             source: source.into(),
             ..item(root)
         },
-        receipts.iter().map(|id| id.to_string()).collect(),
-    )
+        receipts: receipts.iter().map(|id| id.to_string()).collect(),
+        independent: receipts.is_empty(),
+    }
 }
 
 fn snapshot_task(gid: &str, source: &str) -> Task {
@@ -152,7 +150,7 @@ fn incoming_batch_groups_receipts_and_waits_for_a_committed_mixed_snapshot() -> 
     let again = draft(root)?;
     let other = draft_for(root, OTHER)?;
     let mut manual = row(root, CLIP, &[]);
-    manual.0.paused = false;
+    manual.item.paused = false;
     journal.edit(
         Request::ReceiveBatch(vec![
             row(root, SOURCE, &[&first, &again]),
@@ -191,6 +189,35 @@ fn incoming_batch_groups_receipts_and_waits_for_a_committed_mixed_snapshot() -> 
     assert_eq!(file_rules::initial(root, &settings), base);
     for id in [&first, &again, &other] {
         assert_eq!(bridge::test_status(root, id)?, "accepted");
+    }
+    Ok(())
+}
+
+#[test]
+fn cancelled_browser_claim_cannot_veto_a_confirmed_manual_send() -> Result<()> {
+    for cancel_before in [true, false] {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let (mut journal, updates) = journal_for_test(root)?;
+        let (tx, engine) = mpsc::channel();
+        // Check both the early pending test and a binding mismatch at claim time.
+        let receipt = if cancel_before {
+            draft(root)?
+        } else {
+            draft_for(root, OTHER)?
+        };
+        if cancel_before {
+            bridge::finish(root, &receipt, false)?;
+        }
+        let mut mixed = row(root, SOURCE, &[&receipt]);
+        mixed.independent = true;
+        journal.edit(Request::ReceiveBatch(vec![mixed]), &tx)?;
+        assert!(matches!(engine.try_recv()?, Command::Add(batch) if batch == [item(root)]));
+        assert!(engine.try_recv().is_err());
+        journal.record(Event::Added(vec!["http-captured".into()]), None)?;
+        journal.record(Event::Snapshot(vec![admitted(SOURCE)]), None)?;
+        check_batch_result(&updates, 1, false);
+        assert_eq!(bridge::test_status(root, &receipt)?, "cancelled");
     }
     Ok(())
 }
@@ -457,10 +484,11 @@ fn an_edited_source_cannot_cancel_the_original_browser_transfer() -> Result<()> 
     let mut changed = item(root);
     changed.source = "https://example.org/edited.zip".into();
     journal.edit(
-        Request::Capture {
-            receipt: id.clone(),
+        Request::ReceiveBatch(vec![IncomingTask {
+            receipts: vec![id.clone()],
             item: changed,
-        },
+            independent: false,
+        }]),
         &tx,
     )?;
     assert!(engine.try_recv().is_err());
@@ -636,5 +664,73 @@ fn close_immediately_after_capture_drains_to_a_durable_task_and_original_directo
         event, Update::Refresh(catalog) if catalog.live(&gid)
             && catalog.tasks().iter().any(|task| task.gid == gid && task.status == Status::Paused)
     )));
+    Ok(())
+}
+
+#[test]
+fn progress_tracks_only_the_committed_capture_through_changes_and_removal() -> Result<()> {
+    use serde_json::json;
+
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (mut journal, _updates) = journal_for_test(root)?;
+    let (tx, _engine) = mpsc::channel();
+    let id = draft(root)?;
+    let other = draft_for(root, OTHER)?;
+    let unknown = uuid::Uuid::new_v4().simple().to_string();
+    let query = || bridge::test_progress(root, &[&unknown, &id, &id]);
+    let empty = json!({"ok":true, "items":[]});
+    journal.edit(
+        Request::ReceiveBatch(vec![row(root, SOURCE, &[&id]), row(root, OTHER, &[&other])]),
+        &tx,
+    )?;
+    journal.record(
+        Event::Added(vec!["http-b".into(), "http-captured".into()]),
+        None,
+    )?;
+    assert_eq!(query()?, empty);
+    for (status, done, total, state) in [
+        (Status::Waiting, 0, None, "queued"),
+        (Status::Active, 7, Some(20), "running"),
+        (Status::Paused, 12, Some(20), "paused"),
+        (Status::Error, 13, Some(20), "failed"),
+        (Status::Complete, 20, Some(20), "completed"),
+    ] {
+        journal.record(
+            Event::Snapshot(vec![
+                Task {
+                    done: 999,
+                    ..snapshot_task("http-b", OTHER)
+                },
+                Task {
+                    done: 555,
+                    ..snapshot_task("http-unrelated", SOURCE)
+                },
+                Task {
+                    status,
+                    done,
+                    total: total.unwrap_or(0),
+                    ..admitted(SOURCE)
+                },
+            ]),
+            None,
+        )?;
+        assert_eq!(
+            query()?,
+            json!({"ok":true, "items":[
+                {"receipt":id, "state":state, "done":done, "total":total}
+            ]})
+        );
+    }
+    journal.record(Event::Removed(vec!["http-captured".into()]), None)?;
+    assert_eq!(
+        query()?,
+        json!({"ok":true, "items":[
+            {"receipt":id, "state":"cancelled", "done":20, "total":20}
+        ]})
+    );
+    journal.edit(Request::Forget(vec!["http-captured".into()]), &tx)?;
+    assert_eq!(query()?, empty);
+    assert_eq!(bridge::test_status(root, &id)?, "accepted");
     Ok(())
 }

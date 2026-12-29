@@ -31,7 +31,10 @@ fn bundle(seed: u8) -> Result<TempDir> {
     }
     let manifest = dir.path().join("browser/extension/manifest.json");
     if seed == 1 {
-        fs::write(manifest, br#"{"manifest_version":3,"version":"1.0.0"}"#)?;
+        fs::write(
+            manifest,
+            br#"{"manifest_version":3,"name":"Paperwing","version":"1.0.0"}"#,
+        )?;
         fs::write(dir.path().join("THIRD-PARTY-NOTICES.txt"), [seed])?;
     } else {
         fs::write(
@@ -72,7 +75,7 @@ fn commit_installs_the_exact_target_and_keeps_unmanaged_files() -> Result<()> {
         assert!(!root.join("THIRD-PARTY-NOTICES.txt").exists());
         assert!(root.join("browser/extension/capture.js").is_file());
         let sums = fs::read_to_string(root.join("SHA256SUMS"))?;
-        assert!(sums.contains("Peregrine Falcon.exe"));
+        assert!(sums.contains("Paperwing.exe"));
         for name in [
             "browser/extension/observer.js",
             "browser/extension/overlay.js",
@@ -147,6 +150,12 @@ fn cancelled_stage_cleans_its_files_and_rejects_other_program_directories() -> R
         assert!(helper_dir(&helper, "../").is_err());
         assert!(helper_dir(&root.join(image::APP), id).is_err());
         assert!(root_of_app(&helper).is_err());
+        assert_eq!(root_of_app(&root.join("Paperwing.exe"))?, root);
+        #[cfg(windows)]
+        if root.join("paperwing.exe").exists() {
+            assert_eq!(root_of_app(&root.join("paperwing.exe"))?, root);
+        }
+        assert!(root_of_app(&root.join("Peregrine Falcon.exe")).is_err());
         assert!(token(Path::new(".pf-update-../../../outside")).is_none());
         assert!(token(Path::new(".pf-update-00000000000000000000000000000000")).is_none());
         #[cfg(windows)]

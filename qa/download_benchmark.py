@@ -1,4 +1,4 @@
-"""Peregrine's controlled Windows loopback benchmark. No other client is run.
+"""Paperwing's controlled Windows loopback benchmark. No other client is run.
 
     python -B -X utf8 qa/download_benchmark.py <exe>
 
@@ -140,7 +140,7 @@ def sample(exe, connections, ranges):
 
 
 def run(exe):
-    print("Controlled Peregrine loopback only. No IDM or public-network comparison.", flush=True)
+    print("Controlled Paperwing loopback only. No IDM or public-network comparison.", flush=True)
     print(f"{SIZE // MIB} MiB  SHA-256={SHA}  per connection={RATE // MIB} MiB/s")
     times = {1: [], 8: []}
     for _ in range(3):

@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="104" height="104" viewBox="0 0 104 104">
+  <defs>
+    <linearGradient id="pfa-ice" x1=".2" y1="0" x2=".68" y2="1">
+      <stop stop-color="#cff1ff"/>
+      <stop offset=".32" stop-color="#8cccff"/>
+      <stop offset=".74" stop-color="#4da1ff"/>
+      <stop offset="1" stop-color="#1975ff"/>
+    </linearGradient>
+    <linearGradient id="pfa-blue" x1=".25" y1="0" x2=".75" y2="1">
+      <stop stop-color="#69bcff"/>
+      <stop offset=".4" stop-color="#2d8bff"/>
+      <stop offset=".87" stop-color="#065aff"/>
+      <stop offset="1" stop-color="#0a38da"/>
+    </linearGradient>
+    <linearGradient id="pfa-edge" x1=".15" y1=".1" x2="1" y2=".78">
+      <stop stop-color="#50b9ff"/>
+      <stop offset=".45" stop-color="#0f73fc"/>
+      <stop offset="1" stop-color="#002dc7"/>
+    </linearGradient>
+    <linearGradient id="pfa-arrow" gradientUnits="userSpaceOnUse" x1="8" y1="44" x2="59" y2="93">
+      <stop stop-color="#c5f3ff"/>
+      <stop offset=".31" stop-color="#8fcdff"/>
+      <stop offset=".68" stop-color="#4fa1ff"/>
+      <stop offset="1" stop-color="#1b70ff"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#pfa-edge)" d="m3.2 51 29.9-3.6-1.5-39.6 36.2-5.5 3.8 3.4.7 36.9 24.9-3 3.6 5.5-44.9 56.1-5.4.7L3.8 57Z"/>
+  <path fill="url(#pfa-ice)" d="M31.6 7.8 67.8 2.3l1 40.8-17.1 14.1-18.6-9.8Z"/>
+  <path fill="url(#pfa-blue)" d="m49.8 12.5 18-10.2 1 40.8-17.1 14.1Z"/>
+  <path fill="#ecfcff" opacity=".39" d="m31.6 7.8 36.2-5.5-18 10.2Z"/>
+  <path fill="url(#pfa-arrow)" d="m3.2 51 29.9-3.6 18.6 9.8 17.1-14.1 28.4-3.5-44.4 56Z"/>
+  <path fill="url(#pfa-blue)" d="m51.7 57.2 17.1-14.1 28.4-3.5-44.4 56Z"/>
+  <path fill="#b1e8ff" opacity=".44" d="m3.2 51 29.9-3.6 18.6 9.8Z"/>
+  <path fill="#90d6ff" opacity=".46" d="m51.7 57.2 17.1-14.1 28.4-3.5Z"/>
+  <path fill="#0646dd" opacity=".52" d="M52.8 95.6 97.2 39.6l3.6 5.5-44.9 56.1Z"/>
+  <g fill="none" stroke="#f7ffff" stroke-linejoin="round">
+    <path stroke-width="1.7" d="M52.8 95.6 3.2 51l29.9-3.6-1.5-39.6 36.2-5.5 1 40.8 28.4-3.5"/>
+    <path stroke-opacity=".67" stroke-width="1.1" d="m33.1 47.4 18.6 9.8 17.1-14.1M49.8 12.5l3 83.1"/>
+  </g>
+</svg>

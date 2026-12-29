@@ -111,7 +111,7 @@ fn client() -> Result<Client> {
         .connect_timeout(Duration::from_secs(12))
         .read_timeout(Duration::from_secs(30))
         .timeout(Duration::from_secs(600))
-        .user_agent(concat!("Peregrine-Falcon/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("Paperwing/", env!("CARGO_PKG_VERSION")))
         .redirect(Policy::custom(|attempt| {
             if attempt.previous().len() <= 5
                 && attempt

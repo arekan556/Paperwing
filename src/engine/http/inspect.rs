@@ -1,12 +1,12 @@
 //! User-initiated public link preview, independent of the download queue.
 //! A preview drops a normal file's stream after the headers or one requested byte.
-//! HLS loads one bounded manifest per click, never a segment, key or other track.
+//! Media choices only inspect bounded manifests, never segments or keys.
 use super::{Network, files, media, network, transfer};
 use crate::model::Submission;
 use anyhow::{Context, Result, ensure};
-use media::manifest::{self, Playlist};
+use media::{manifest, plan};
 use reqwest::{Client, Response, StatusCode, Url, header, redirect::Policy};
-use std::{collections::HashSet, time::Duration};
+use std::time::Duration;
 use tokio::sync::oneshot;
 
 pub(crate) struct Info {
@@ -29,6 +29,8 @@ pub(crate) struct Stream {
     pub resolution: Option<(u32, u32)>,
     pub bitrate: u64,
     pub audio: &'static str,
+    pub language: Option<String>,
+    pub subtitles: bool,
 }
 
 pub(crate) enum Preview {
@@ -38,7 +40,7 @@ pub(crate) enum Preview {
 
 const MAX_URL: usize = 8192;
 
-fn acceptable(raw: &str) -> bool {
+pub(super) fn acceptable(raw: &str) -> bool {
     raw.len() <= MAX_URL
         && raw
             .split_once("://")
@@ -50,11 +52,20 @@ fn acceptable(raw: &str) -> bool {
 pub(crate) fn input(raw: &str) -> Result<String> {
     let raw = raw.trim();
     ensure!(
-        acceptable(raw),
+        acceptable(crate::model::variant_origin(raw)),
         "请填写一条不含登录信息或令牌的公开 HTTP 或 HTTPS 链接"
     );
     let mut url = Url::parse(raw).context("下载地址无效")?;
-    url.set_fragment(None);
+    if media::matches(raw)
+        && let Some(fragment) = url.fragment().filter(|f| f.starts_with("pf-v1="))
+    {
+        ensure!(
+            crate::model::valid_variant_fragment(fragment),
+            "媒体选项无效，请重新选择清晰度"
+        );
+    } else {
+        url.set_fragment(None);
+    }
     Ok(url.into())
 }
 
@@ -122,8 +133,9 @@ async fn file(client: &Client, url: Url) -> Result<Info> {
                 | "application/x-mpegurl"
                 | "audio/mpegurl"
                 | "audio/x-mpegurl"
+                | "application/dash+xml"
         ) && !media::matches(response.url().as_str()),
-        "该地址返回媒体清单，请使用以 .m3u8 结尾的公开链接"
+        "该地址返回媒体清单，请使用以 .m3u8 或 .mpd 结尾的公开链接"
     );
     let host = response.url().host_str().unwrap_or_default().to_owned();
     let disposition = response
@@ -163,7 +175,7 @@ async fn file(client: &Client, url: Url) -> Result<Info> {
     })
 }
 
-fn track_description(s: &manifest::Variant) -> &'static str {
+pub(super) fn track_description(s: &manifest::Variant) -> &'static str {
     let Some(codecs) = s.codecs.as_deref() else {
         return "音轨未标明";
     };
@@ -203,105 +215,36 @@ fn track_description(s: &manifest::Variant) -> &'static str {
     }
 }
 
-fn playlist(original: &str, effective: &Url, bytes: &[u8]) -> Result<Preview> {
-    match manifest::parse(effective, bytes)? {
-        Playlist::Media(clip) => {
-            ensure!(
-                clip.items
-                    .iter()
-                    .all(|entry| acceptable(entry.url.as_str())),
-                "分片清单含非公开地址或敏感参数，已停止预览"
-            );
-            let disposition = media::output_name(original, clip.mp4)?;
-            Ok(Preview::File(Info {
-                host: effective.host_str().unwrap_or_default().to_owned(),
-                name: suggest(original, Some(&disposition)),
-                size: clip.known_length(),
-                kind: if clip.mp4 {
-                    "HLS 点播 · MP4"
-                } else {
-                    "HLS 点播 · MPEG-TS"
-                }
-                .into(),
-                support: Support::Segments(clip.items.len() - usize::from(clip.mp4)),
-            }))
-        }
-        Playlist::Master(mut streams) => {
-            streams.sort_by_key(|s| std::cmp::Reverse(s.bandwidth));
-            let mut seen = HashSet::new();
-            let streams: Vec<_> = streams
-                .into_iter()
-                .filter_map(|s| {
-                    // The transfer scheduler recognises HLS by its URL path.
-                    if !media::matches(s.url.as_str())
-                        || !acceptable(s.url.as_str())
-                        || !seen.insert(s.url.clone())
-                    {
-                        return None;
-                    }
-                    let audio = track_description(&s);
-                    Some(Stream {
-                        source: s.url.into(),
-                        resolution: s.resolution,
-                        bitrate: s.bandwidth,
-                        audio,
-                    })
-                })
-                .collect();
-            ensure!(!streams.is_empty(), "没有可直接使用的公开 M3U8 码流");
-            Ok(Preview::Master(streams))
-        }
-    }
-}
-
-async fn hls(client: &Client, url: Url) -> Result<Preview> {
-    let mut response = client
-        .get(url.clone())
-        .header(header::ACCEPT_ENCODING, "identity")
-        .send()
-        .await
-        .map_err(network::request_error)?;
-    ensure!(
-        response.status() == StatusCode::OK,
-        "无法读取清单，HTTP {}",
-        response.status().as_u16()
-    );
-    ensure!(
-        !response.headers().contains_key(header::CONTENT_RANGE)
-            && response
-                .headers()
-                .get_all(header::CONTENT_ENCODING)
-                .iter()
-                .all(|v| v.as_bytes().eq_ignore_ascii_case(b"identity")),
-        "服务器返回了不完整或压缩的 HLS 清单"
-    );
-    let expected = response.content_length();
-    ensure!(
-        expected.is_none_or(|size| size <= media::PLAYLIST_LIMIT as u64),
-        "HLS 清单超过 2 MiB"
-    );
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(network::request_error)? {
-        ensure!(
-            chunk.len() <= media::PLAYLIST_LIMIT - bytes.len(),
-            "HLS 清单超过 2 MiB"
-        );
-        bytes.extend_from_slice(&chunk);
-    }
-    ensure!(
-        expected.is_none_or(|size| size == bytes.len() as u64),
-        "HLS 清单不完整"
-    );
-    playlist(url.as_str(), response.url(), &bytes)
-}
-
 async fn inspect(source: &str, net: &Network) -> Result<Preview> {
     let url = Url::parse(&input(source)?)?;
-    let client = public_client(net)?;
-    if media::matches(source) {
-        hls(&client, url).await
-    } else {
-        file(&client, url).await.map(Preview::File)
+    if !media::matches(url.as_str()) {
+        let client = public_client(net)?;
+        return file(&client, url).await.map(Preview::File);
+    }
+    match plan::preview(&url, net).await? {
+        plan::Scan::Options(streams) => Ok(Preview::Master(streams)),
+        plan::Scan::Ready(plan) => {
+            let disposition = media::output_name(source, plan.clip.mp4)?;
+            let kind = if plan.dash_video.is_some() {
+                "DASH 点播 · MP4"
+            } else if plan.clip.mp4 {
+                "HLS 点播 · MP4"
+            } else {
+                "HLS 点播 · MPEG-TS"
+            };
+            Ok(Preview::File(Info {
+                name: suggest(source, Some(&disposition)),
+                // Interleaving changes the header and index sizes.
+                size: if plan.audio.is_none() {
+                    plan.source_size()
+                } else {
+                    None
+                },
+                kind: kind.into(),
+                support: Support::Segments(plan.segments()),
+                host: plan.host,
+            }))
+        }
     }
 }
 
@@ -377,10 +320,11 @@ mod tests {
         let source = format!("{SITE}/{path}");
         let mock = async {
             let (mut socket, text) = headers(&listener).await;
-            assert!(text.starts_with(&format!("get {source} http/1.1\r\n")));
+            let wire = source.split('#').next().unwrap();
+            assert!(text.starts_with(&format!("get {wire} http/1.1\r\n")));
             assert_eq!(
                 text.contains("range: bytes=0-0\r\n"),
-                !path.ends_with(".m3u8")
+                !media::matches(&source)
             );
             socket.write_all(response.as_bytes()).await.unwrap();
         };
@@ -550,12 +494,20 @@ mod tests {
         let Preview::Master(options) = sample("index.m3u8", &reply(master)).await? else {
             panic!()
         };
-        assert_eq!(options.len(), 2);
-        assert_eq!(options[0].source, format!("{SITE}/quality/movie.m3u8"));
-        assert_eq!(options[0].resolution, Some((1920, 1080)));
-        assert_eq!(options[0].bitrate, 3000000);
-        assert_eq!(options[0].audio, "含音轨");
-        assert_eq!(options[1].audio, "可能无声");
+        assert_eq!(options.len(), 3);
+        assert_eq!(options[0].audio, "合并音轨");
+        assert_eq!(
+            options[1].source,
+            manifest::select(
+                &Url::parse(&format!("{SITE}/index.m3u8"))?,
+                master.as_bytes(),
+                2
+            )
+        );
+        assert_eq!(options[1].resolution, Some((1920, 1080)));
+        assert_eq!(options[1].bitrate, 3000000);
+        assert_eq!(options[1].audio, "含音轨");
+        assert_eq!(options[2].audio, "可能无声");
         let Preview::File(file) = sample("quality/movie.m3u8", &reply(VOD)).await? else {
             panic!()
         };
@@ -583,6 +535,106 @@ mod tests {
                 .unwrap_or(0),
             0
         );
+        Ok(())
+    }
+
+    fn media_reply(body: &str) -> String {
+        format!(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    #[tokio::test]
+    async fn dash_preview_round_trips_an_exact_rendition_without_fetching_media() -> Result<()> {
+        let body = r#"<MPD type="static" mediaPresentationDuration="PT4S">
+            <Period>
+              <AdaptationSet contentType="video" codecs="avc1.4D401F">
+                <SegmentTemplate duration="2" initialization="$RepresentationID$.mp4" media="$RepresentationID$-$Number$.m4s"/>
+                <Representation id="low" bandwidth="100000" width="640" height="360"/>
+                <Representation id="high" bandwidth="500000" width="1280" height="720"/>
+              </AdaptationSet>
+              <AdaptationSet contentType="audio" codecs="mp4a.40.2" lang="ja">
+                <SegmentTemplate duration="1" initialization="sound.mp4" media="sound-$Number$.m4s"/>
+                <Representation id="main" bandwidth="64000"/>
+              </AdaptationSet>
+              <AdaptationSet contentType="text"><Representation mimeType="text/vtt"><BaseURL>captions.vtt</BaseURL></Representation></AdaptationSet>
+            </Period></MPD>"#;
+        let path = "movie.mpd?item=42";
+        let Preview::Master(streams) = sample(path, &media_reply(body)).await? else {
+            panic!()
+        };
+        assert_eq!(streams.len(), 2);
+        assert_eq!(streams[0].resolution, Some((1280, 720)));
+        let choice = &streams[1];
+        assert_eq!(choice.resolution, Some((640, 360)));
+        assert_eq!(choice.audio, "合并音轨");
+        assert_eq!(choice.language.as_deref(), Some("ja"));
+        assert!(choice.subtitles);
+        let selected = choice.source.strip_prefix(&format!("{SITE}/")).unwrap();
+        assert!(selected.starts_with("movie.mpd?item=42#pf-v1=1-"));
+        let Preview::File(details) = sample(selected, &media_reply(body)).await? else {
+            panic!()
+        };
+        assert_eq!(details.name.as_deref(), Some("movie.mp4"));
+        assert!(matches!(details.support, Support::Segments(6)));
+        assert!(details.kind.contains("DASH"));
+        assert!(
+            sample(selected, &media_reply(&body.replace("100000", "120000")))
+                .await
+                .is_err()
+        );
+        assert!(
+            sample(path, &media_reply(&body.replace("static", "dynamic")))
+                .await
+                .is_err()
+        );
+        assert!(
+            sample(
+                path,
+                &media_reply(&body.replace("sound.mp4", "https://other.invalid/init.mp4"))
+            )
+            .await
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn selected_hls_preview_only_reads_the_master_and_both_chosen_playlists() -> Result<()> {
+        let master = "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"English\",LANGUAGE=\"en\",DEFAULT=YES,URI=\"sound.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=3000000,AUDIO=\"a\"\nother.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=100000,AUDIO=\"a\"\nlow.m3u8\n";
+        let media = "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:1,\npart.m4s\n#EXT-X-ENDLIST\n";
+        let Preview::Master(choices) = sample("master.m3u8", &media_reply(master)).await? else {
+            panic!()
+        };
+        assert_eq!(choices.len(), 2);
+        let selected = &choices[1];
+        assert_eq!(selected.language.as_deref(), Some("en"));
+        let (listener, net) = local_proxy().await;
+        let mock = async {
+            for (path, body) in [
+                ("master.m3u8", master),
+                ("low.m3u8", media),
+                ("sound.m3u8", media),
+            ] {
+                let (mut socket, request) = headers(&listener).await;
+                assert!(request.starts_with(&format!("get {SITE}/{path} http/1.1\r\n")));
+                assert!(!request.contains("pf-v1=") && !request.contains("range:"));
+                socket
+                    .write_all(media_reply(body).as_bytes())
+                    .await
+                    .unwrap();
+            }
+        };
+        let (result, _) = timeout(Duration::from_secs(5), async {
+            tokio::join!(inspect(&selected.source, &net), mock)
+        })
+        .await?;
+        let Preview::File(file) = result? else {
+            panic!()
+        };
+        assert!(matches!(file.support, Support::Segments(2)));
+        assert_eq!(file.name.as_deref(), Some("master.mp4"));
         Ok(())
     }
 }

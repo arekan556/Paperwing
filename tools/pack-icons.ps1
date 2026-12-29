@@ -6,7 +6,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 $root = Split-Path -Parent $PSScriptRoot
-$master = [Drawing.Bitmap]::FromFile((Join-Path $root 'assets/falcon.png'))
+$master = [Drawing.Bitmap]::FromFile((Join-Path $root 'assets/paperwing.png'))
 $assets = Join-Path $OutputDirectory 'assets'
 $icons = Join-Path $OutputDirectory 'browser/extension/icons'
 $null = [IO.Directory]::CreateDirectory($assets)

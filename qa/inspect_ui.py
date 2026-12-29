@@ -4,6 +4,7 @@ Only the dedicated test application is addressed. All example links use the
 reserved .invalid domain. The proxy generates every response in memory.
 """
 import contextlib
+import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -19,8 +20,8 @@ from desktop_smoke import Client, wait_for
 SITE = "http://media-test.invalid"
 INSPECT_BUTTON = (-12, -135)
 MASTER = b"""#EXTM3U
-#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="ext",URI="alternate.m3u8"
-#EXT-X-STREAM-INF:BANDWIDTH=4500000,AUDIO="ext"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="ext",NAME="English",LANGUAGE="en",URI="alternate.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=1500000,AUDIO="ext"
 external.m3u8
 #EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=640x360
 low.m3u8
@@ -74,7 +75,8 @@ def seed(app, port):
     schema = Path(__file__).resolve().parents[1] / "src/storage/schema.sql"
     settings = app.profile_settings(
         concurrent=1, connections=4,
-        extra={"network": {"proxy": f"http://127.0.0.1:{port}", "retries": 0}})
+        extra={"network": {"proxy": f"http://127.0.0.1:{port}", "retries": 0},
+               "updates": {"automatic": False}, "system": {"clipboard_links": False}})
     with contextlib.closing(sqlite3.connect(app.db)) as db:
         db.executescript(schema.read_text(encoding="utf-8"))
         db.execute("PRAGMA application_id=0x50464750")
@@ -126,12 +128,15 @@ def run(app, server):
     app.snap("inspect-streams")
     assert len(server.paths) == 2, "A child playlist was requested without a selection"
     click(191, -81)
-    wait_for(lambda: len(server.paths) > 2, "chosen stream", timeout=4)
-    assert server.paths[-1] == ("/movie/1080.m3u8", None), server.paths
+    wait_for(lambda: len(server.paths) >= 4, "chosen stream", timeout=4)
+    assert server.paths[2:] == [("/master.m3u8", None), ("/movie/1080.m3u8", None)], server.paths
+    time.sleep(.25)
     app.snap("inspect-vod")
     click(196, 181)
-    admit_paused("/movie/1080.m3u8")
-    assert len(server.paths) == 3 and SITE + "/master.m3u8" not in records(app)
+    digest = hashlib.sha256((SITE + "/master.m3u8").encode() + b"\0" + MASTER).hexdigest()
+    chosen = "/master.m3u8#pf-v1=0-" + digest
+    admit_paused(chosen)
+    assert len(server.paths) == 4 and SITE + "/master.m3u8" not in records(app)
     print("PASS explicit HLS choice without probing unrelated playlists or segments", flush=True)
 
     preview("/slow", "bytes=0-0")
@@ -140,8 +145,8 @@ def run(app, server):
     time.sleep(.25)
     app.snap("inspect-cancelled")
     admit_paused("/slow")
-    assert len(server.paths) == 4
-    assert set(records(app)) == {SITE + p for p in ("/download", "/movie/1080.m3u8", "/slow")}
+    assert len(server.paths) == 5
+    assert set(records(app)) == {SITE + p for p in ("/download", chosen, "/slow")}
     print("PASS Escape cancels the pending request and keeps the original draft", flush=True)
 
 

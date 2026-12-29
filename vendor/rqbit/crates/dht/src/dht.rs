@@ -409,29 +409,44 @@ impl RecursiveRequest<RecursiveRequestCallbacksGetPeers> {
                     let mut sent = HashSet::new();
                     this.callbacks.seen_peers.lock().clear();
                     let start = tokio::time::Instant::now();
-                    // A returned peer is only a candidate. Even if it looks
-                    // valid, continue looking for alternatives at 2s and 6s.
-                    for wave in 0..3 {
-                        let limit = (wave + 1) * 8;
-                        let mut count = this.get_peers_root(is_v4, limit, &sent)?;
+                    // A returned peer is only a candidate. Keep the original
+                    // three waves of live roots, then spend up to eight more
+                    // slots per wave on untried hints while the lookup lives.
+                    const LIVE_LIMIT: usize = 24;
+                    let mut limit = 8;
+                    loop {
+                        let live_limit = limit.min(LIVE_LIMIT);
+                        let (mut count, mut more_hints) =
+                            this.get_peers_root(is_v4, live_limit, limit, &sent)?;
                         loop {
-                            let delay = match (wave, count) {
-                                (0, _) => Duration::from_secs(2),
-                                (1, _) => Duration::from_secs(6),
-                                (_, 1..=7) => REQUERY_INTERVAL / 8 * (count as u32),
+                            let expand = limit < LIVE_LIMIT || more_hints;
+                            let delay = match limit {
+                                8 => Duration::from_secs(2),
+                                16 => Duration::from_secs(6),
+                                _ if expand => Duration::from_secs(2 + 2 * (limit / 8) as u64),
+                                LIVE_LIMIT if (1..=7).contains(&count) => {
+                                    REQUERY_INTERVAL / 8 * (count as u32)
+                                }
                                 _ => REQUERY_INTERVAL,
                             };
                             tokio::select! {
                                 _ = this.dht.cancellation_token.cancelled() => return Ok(()),
-                                _ = tokio::time::sleep_until(start + delay) => break,
+                                _ = tokio::time::sleep_until(start + delay) => {
+                                    if !expand {
+                                        continue 'round;
+                                    }
+                                    limit += 8;
+                                    break;
+                                }
                                 Ok(()) = requery.changed() => {
                                     // A referral that timed out before the
                                     // network came back may now answer.
                                     this.useful_nodes.write().clear();
                                     continue 'round;
                                 }
-                                Ok(()) = changed.changed(), if count < limit => {
-                                    count = this.get_peers_root(is_v4, limit, &sent)?;
+                                Ok(()) = changed.changed(), if count < live_limit => {
+                                    (count, more_hints) =
+                                        this.get_peers_root(is_v4, live_limit, limit, &sent)?;
                                 }
                                 Some((id, addr, depth)) = node_rx.recv() => {
                                     if sent.insert(addr) {
@@ -454,9 +469,10 @@ impl RecursiveRequest<RecursiveRequestCallbacksGetPeers> {
     fn get_peers_root(
         &self,
         is_v4: bool,
+        live_limit: usize,
         limit: usize,
         sent: &HashSet<SocketAddr>,
-    ) -> crate::Result<usize> {
+    ) -> crate::Result<(usize, bool)> {
         let table = if is_v4 {
             &self.dht.routing_table_v4
         } else {
@@ -477,14 +493,17 @@ impl RecursiveRequest<RecursiveRequestCallbacksGetPeers> {
             .iter()
             .map(|n| (n.id(), n.addr()))
             .filter(&mut usable)
-            .take(limit)
+            .take(live_limit)
             .collect();
         let count = roots.len();
-        if count < limit {
-            let mut hints = self.dht.routing_hints.read().clone();
-            hints.sort_unstable_by_key(|(id, _)| id.distance(&self.info_hash));
-            roots.extend(hints.into_iter().filter(usable).take(limit - count));
-        }
+        // Live contacts can occupy every slot. Leave the cache eligible for
+        // later waves rather than permanently dropping its tail. Bound this
+        // even if a caller supplies a larger-than-normal hint list.
+        let mut hints = self.dht.routing_hints.read().clone();
+        hints.sort_unstable_by_key(|(id, _)| id.distance(&self.info_hash));
+        let mut hints = hints.into_iter().filter(usable).take(32);
+        roots.extend(hints.by_ref().take(limit - count));
+        let more_hints = hints.next().is_some();
         for (id, addr) in roots {
             if sent.contains(&addr) {
                 continue;
@@ -495,7 +514,7 @@ impl RecursiveRequest<RecursiveRequestCallbacksGetPeers> {
                 .ok_or(Error::DhtDead)?;
         }
 
-        Ok(count)
+        Ok((count, more_hints))
     }
 }
 

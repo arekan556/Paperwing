@@ -13,6 +13,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use tempfile::TempPath;
+use unicode_segmentation::UnicodeSegmentation;
 use url::Url;
 
 pub(super) fn part(directory: &Path, gid: &str) -> PathBuf {
@@ -42,7 +43,7 @@ pub(super) fn destination(
 pub(crate) fn planned_name(request: &Submission, disposition: Option<&str>) -> Option<String> {
     if has_ed2k_scheme(&request.source) {
         // The link supplies a validated UTF-8 name, never an HTTP header or
-        // a URL path. Use the same device escapes and byte limit as HTTP.
+        // a URL path. Use the same device escapes and name limit as HTTP.
         let link = FileLink::parse(&request.source).ok()?;
         return safe_name(request.filename.as_deref().unwrap_or(&link.name));
     }
@@ -71,13 +72,23 @@ pub(super) fn finalize(part: &Path, destination: &Path, reserved: &[PathBuf]) ->
         .and_then(|n| n.to_str())
         .context("文件名无效")?;
     validate_filename(name)?;
-    ensure!(fs::symlink_metadata(part)?.is_file(), "无效的临时文件");
+    ensure!(!reserved_name(name), "下载文件路径无效");
+    // tempfile calls MoveFileExW directly. Normalize only the existing parent
+    // to a Windows verbatim path so even a long leaf can be published. Keep
+    // the original spelling for reservations, the UI and the persisted queue.
+    #[cfg(windows)]
+    let native_dir = fs::canonicalize(directory).context("无法访问保存目录")?;
+    #[cfg(not(windows))]
+    let native_dir = directory;
+    let staged = native_dir.join(part.file_name().context("无效的临时文件")?);
+    ensure!(fs::symlink_metadata(&staged)?.is_file(), "无效的临时文件");
 
-    let mut pending = TempPath::try_from_path(part)?;
+    let mut pending = TempPath::try_from_path(staged)?;
     // Retain the original bytes even if publication fails or runs out of names.
     pending.disable_cleanup(true);
     for path in candidates(directory, name, reserved) {
-        match pending.persist_noclobber(&path) {
+        let target = native_dir.join(path.file_name().context("文件名无效")?);
+        match pending.persist_noclobber(target) {
             Ok(()) => return Ok(path),
             Err(err) if err.error.kind() == ErrorKind::AlreadyExists => pending = err.path,
             Err(err) => return Err(err.error).context("无法保存下载文件"),
@@ -103,7 +114,10 @@ fn candidates<'a>(
             if index == 0 {
                 directory.join(name)
             } else {
-                directory.join(format!("{stem} ({}){extension}", index + offset))
+                directory.join(bounded_name(
+                    stem,
+                    &format!(" ({}){extension}", index + offset),
+                ))
             }
         })
         .filter(|path| {
@@ -115,8 +129,77 @@ fn candidates<'a>(
 }
 
 fn split_extension(name: &str) -> (&str, &str) {
-    let index = name.rfind('.').filter(|i| *i != 0).unwrap_or(name.len());
-    name.split_at(index)
+    let Some((stem, ext)) = name.rsplit_once('.') else {
+        return (name, "");
+    };
+    if stem.is_empty() || units(ext) > 32 {
+        return (name, "");
+    }
+    // Insert duplicate numbers before the whole suffix, so e.g. a second
+    // multi-volume download still has matching .part01.rar and .part02.rar.
+    if let Some((base, prior)) = stem.rsplit_once(['.', '-', '_'])
+        && !base.is_empty()
+        && prior.len() <= 16
+    {
+        let volume = ext.eq_ignore_ascii_case("rar")
+            && prior
+                .get(..4)
+                .is_some_and(|s| s.eq_ignore_ascii_case("part"))
+            && prior.len() > 4
+            && prior[4..].bytes().all(|b| b.is_ascii_digit());
+        let compound = stem.as_bytes()[base.len()] == b'.'
+            && (prior.eq_ignore_ascii_case("tar") || crate::model::archive_volume(name));
+        if volume || compound {
+            return name.split_at(base.len());
+        }
+    }
+    name.split_at(stem.len())
+}
+
+const MAX_UNITS: usize = 255;
+
+fn units(s: &str) -> usize {
+    if cfg!(windows) {
+        s.encode_utf16().count()
+    } else {
+        s.len()
+    }
+}
+
+// Re-budget for each collision instead of shortening valid names up front.
+// Keep both ends and an explicit separator: simply cutting off a large
+// extension could expose a preceding executable suffix.
+fn bounded_name(stem: &str, suffix: &str) -> String {
+    let budget = MAX_UNITS - units(suffix);
+    if units(stem) <= budget {
+        return format!("{stem}{suffix}");
+    }
+    let budget = budget - units("…");
+    let mut remaining = budget / 3;
+    let mut tail = stem.len();
+    for (i, g) in stem.grapheme_indices(true).rev() {
+        let Some(rest) = remaining.checked_sub(units(g)) else {
+            break;
+        };
+        remaining = rest;
+        tail = i;
+    }
+    remaining += budget - budget / 3;
+    let mut head = 0;
+    for g in stem[..tail].graphemes(true) {
+        let Some(rest) = remaining.checked_sub(units(g)) else {
+            break;
+        };
+        remaining = rest;
+        head += g.len();
+    }
+    format!("{}…{}{suffix}", &stem[..head], &stem[tail..])
+}
+
+fn reserved_name(name: &str) -> bool {
+    const PREFIX: &str = ".peregrine-falcon-";
+    name.get(..PREFIX.len())
+        .is_some_and(|s| s.eq_ignore_ascii_case(PREFIX))
 }
 
 fn safe_name(raw: &str) -> Option<String> {
@@ -132,22 +215,12 @@ fn safe_name(raw: &str) -> Option<String> {
     if name.is_empty() {
         return None;
     }
-    // Leave room both for duplicate numbering and for a device escape.
-    const MAX_BYTES: usize = 230;
-    if name.len() > MAX_BYTES {
-        let (stem, ext) = split_extension(&name);
-        let (stem, ext) = if ext.len() <= 32 {
-            (stem, ext)
-        } else {
-            (name.as_str(), "")
-        };
-        let prefix = &stem[..stem.floor_char_boundary(MAX_BYTES - ext.len())];
-        name = format!("{}{ext}", prefix.trim_end_matches(['.', ' ']));
-    }
-    if validate_filename(&name).is_err()
-        || name.to_ascii_lowercase().starts_with(".peregrine-falcon-")
-    {
+    if validate_filename(&name).is_err() || reserved_name(&name) {
         name.insert(0, '_');
+    }
+    if units(&name) > MAX_UNITS {
+        let (stem, ext) = split_extension(&name);
+        name = bounded_name(stem, ext);
     }
     validate_filename(&name).ok().map(|_| name)
 }
@@ -242,6 +315,136 @@ mod tests {
     }
 
     #[test]
+    fn distinct_volume_names_keep_their_tail_and_publish_the_correct_bytes() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        for number in [1, 2] {
+            let leaf = format!("{}-part{number:02}.rar", "旅行".repeat(45));
+            let mut job = request(root.path());
+            job.source = format!("https://example.org/{leaf}");
+            let path = destination(&job, "a", None, &[]);
+            let name = path.file_name().unwrap().to_str().unwrap();
+            #[cfg(windows)]
+            assert_eq!(name, leaf);
+            assert!(name.ends_with(&format!("-part{number:02}.rar")));
+            let staged = part(root.path(), "a");
+            fs::write(&staged, [number])?;
+            assert_eq!(finalize(&staged, &path, &[])?, path);
+            assert_eq!(fs::read(path)?, [number]);
+        }
+        assert_eq!(fs::read_dir(root.path())?.count(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_mixed_names_preserve_graphemes_and_identifying_extensions() {
+        let prefix = "年度影像-";
+        let unit = "📸👩‍🚀e\u{301}";
+        for suffix in [
+            ".part01.rar",
+            "-part02.rar",
+            ".7z.001",
+            ".ZIP.003",
+            ".tar.gz",
+            ".tar.xz",
+        ] {
+            let original = format!("{prefix}{}-field-02{suffix}", unit.repeat(80));
+            let leaf = safe_name(&original).unwrap();
+            assert!(leaf.starts_with(prefix));
+            assert!(leaf.ends_with(&format!("-field-02{suffix}")));
+            assert!(leaf.encode_utf16().count() <= 255);
+            assert!(cfg!(windows) || leaf.len() <= 255);
+            let middle = leaf
+                .strip_prefix(prefix)
+                .unwrap()
+                .strip_suffix(&format!("-field-02{suffix}"))
+                .unwrap();
+            assert_eq!(middle.matches('…').count(), 1);
+            assert!(
+                middle
+                    .graphemes(true)
+                    .all(|g| matches!(g, "📸" | "👩‍🚀" | "e\u{301}" | "…"))
+            );
+            assert_eq!(safe_name(&leaf).as_ref(), Some(&leaf));
+        }
+    }
+
+    #[test]
+    fn duplicate_numbering_fits_a_full_component_and_preserves_compound_extension() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path();
+        for ext in [
+            ".part01.rar",
+            "-part02.rar",
+            ".7z.001",
+            ".ZIP.003",
+            ".tar.gz",
+            ".tar.xz",
+            ".zip",
+        ] {
+            let name = format!("{}{ext}", "a".repeat(255 - ext.len()));
+            let mut job = request(dir);
+            job.filename = Some(name.clone());
+            let original = dir.join(name);
+            assert_eq!(destination(&job, "x", None, &[]), original);
+            fs::write(&original, b"first")?;
+            let target = destination(&job, "x", None, &[]);
+            let first = target.file_name().unwrap().to_str().unwrap();
+            assert!(first.encode_utf16().count() <= 255 && first.ends_with(&format!(" (1){ext}")));
+            assert!(cfg!(windows) || first.len() <= 255);
+            fs::write(&target, b"late")?;
+            let staged = part(dir, "x");
+            fs::write(&staged, b"mine")?;
+            let path = finalize(&staged, &target, &[])?;
+            let second = path.file_name().unwrap().to_str().unwrap();
+            assert!(
+                second.encode_utf16().count() <= 255 && second.ends_with(&format!(" (2){ext}"))
+            );
+            assert!(cfg!(windows) || second.len() <= 255);
+            assert_eq!(fs::read(&original)?, b"first");
+            assert_eq!(fs::read(&target)?, b"late");
+            assert_eq!(fs::read(path)?, b"mine");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn limiting_an_advisory_name_never_exposes_a_hidden_executable_or_staging_path() -> Result<()> {
+        let deceptive = format!("{}.exe.{}", "x".repeat(226), "z".repeat(96));
+        let name = safe_name(&deceptive).unwrap();
+        assert!(!name.ends_with(".exe"));
+        for raw in [
+            format!("CON.{}.txt", "p".repeat(247)),
+            format!(".peregrine-falcon-{}.part", "p".repeat(255)),
+        ] {
+            let name = safe_name(&raw).unwrap();
+            validate_filename(&name)?;
+            assert!(name.starts_with('_') && name.encode_utf16().count() <= 255);
+            assert!(cfg!(windows) || name.len() <= 255);
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_full_length_utf16_leaf_publishes_in_a_deep_directory() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        // Even a short TEMP path must put the staging file past MAX_PATH.
+        let dir = root.path().join("工程资料".repeat(60));
+        fs::create_dir_all(&dir)?;
+        let leaf = format!("{}中.zip", "🚀".repeat(125));
+        assert_eq!(leaf.encode_utf16().count(), 255);
+        let staged = part(&dir, "another-file");
+        assert!(staged.as_os_str().to_string_lossy().encode_utf16().count() >= 260);
+        fs::write(&staged, b"long")?;
+        let target = dir.join(&leaf);
+        let published = finalize(&staged, &target, &[])?;
+        assert_eq!(published, target);
+        assert_eq!(fs::read(&published)?, b"long");
+        assert_eq!(safe_name(&leaf), Some(leaf));
+        Ok(())
+    }
+
+    #[test]
     fn ed2k_uses_the_link_name_once_and_protects_staging_paths() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut job = request(dir.path());
@@ -264,8 +467,10 @@ mod tests {
             Some("_.Peregrine-Falcon-ed2k-a.part")
         );
         job.source = source(&format!("{}.iso", "文件".repeat(65)));
-        let long = planned_name(&job, None).expect("safe truncated name");
-        assert!(long.len() <= 230 && long.ends_with(".iso"));
+        let long = planned_name(&job, None).expect("safe long name");
+        assert!(units(&long) <= MAX_UNITS && long.ends_with(".iso"));
+        #[cfg(windows)]
+        assert_eq!(long, format!("{}.iso", "文件".repeat(65)));
         job.source = source("..%2Fx");
         assert_eq!(planned_name(&job, None), None);
         Ok(())
@@ -332,7 +537,9 @@ mod tests {
         }
         assert_eq!(part(root.path(), "../bad").parent(), Some(root.path()));
         let long = safe_name(&format!("{}.pdf", "计划".repeat(80))).expect("long name");
-        assert!(long.len() <= 230 && long.ends_with(".pdf"));
+        assert!(units(&long) <= MAX_UNITS && long.ends_with(".pdf"));
+        #[cfg(windows)]
+        assert_eq!(long, format!("{}.pdf", "计划".repeat(80)));
         Ok(())
     }
 

@@ -9,12 +9,40 @@ use base64::{Engine as _, engine::general_purpose};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Effects {
+    pub flair: bool,
+    pub flowers: bool,
+    pub motion: bool,
+}
+
+impl Default for Effects {
+    fn default() -> Self {
+        Self {
+            flair: true,
+            flowers: true,
+            motion: true,
+        }
+    }
+}
+
+impl Effects {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Task {
     pub gid: String,
     pub name: String,
     pub source: String,
     pub path: PathBuf,
+    /// Captured from the verified staging file when it was published.
+    /// A path alone cannot establish ownership of an older download.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) output_stamp: Option<crate::storage::output::Stamp>,
     pub status: Status,
     pub total: u64,
     pub done: u64,
@@ -22,9 +50,15 @@ pub struct Task {
     pub upload: u64,
     pub error: String,
     pub connections: u32,
+    /// Optional ceiling for one ordinary HTTP transfer. Missing means automatic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_limit: Option<u32>,
     /// Live protocol status. Never infer a transfer from a cached snapshot.
     #[serde(skip)]
     pub peers: Option<PeerPhase>,
+    /// Session-only counters, never endpoints, URLs, or cached network state.
+    #[serde(skip)]
+    pub diagnostics: Option<TransferDiagnostics>,
     /// Byte ranges use exclusive ends. Offsets are estimates for display only.
     #[serde(skip)]
     pub segments: Vec<(u64, u64, u64)>,
@@ -33,12 +67,76 @@ pub struct Task {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransferDiagnostics {
+    Ed2k(Ed2kDiagnostics),
+    Http(HttpDiagnostics),
+    Bt(BtDiagnostics),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HttpDiagnostics {
+    pub limit: u32,
+    pub target: u32,
+    pub stalls: u32,
+    pub retries: u32,
+    pub handoffs: u32,
+    pub cooling: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BtDiagnostics {
+    pub attempts: usize,
+    pub handshakes: usize,
+    pub trackers: usize,
+    pub tracker_peers: usize,
+    pub dht_peers: usize,
+    pub tcp: usize,
+    pub utp: usize,
+    pub connecting: u32,
+    pub connected: u32,
+    pub queued: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KadState {
+    #[default]
+    Off,
+    Searching,
+    NoBootstrap,
+    Unavailable,
+    Ready(u32),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Ed2kDiagnostics {
+    pub candidates: u32,
+    pub connecting: u32,
+    pub confirmed: u32,
+    pub queued: u32,
+    pub transferring: u32,
+    pub cooling: u32,
+    pub best_rank: Option<u32>,
+    pub next_retry: Option<std::time::Instant>,
+    pub kad: KadState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PeerPhase {
     Resolving,
-    Metadata { attempted: usize, answered: usize },
+    Metadata {
+        attempted: usize,
+        answered: usize,
+    },
     Checking,
     Connecting(u32),
     Sharing,
+    Ed2k {
+        tried: u32,
+        connecting: u32,
+        waiting: u32,
+        transferring: u32,
+    },
+    Ed2kRetry(u32),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,7 +248,7 @@ impl Category {
 }
 
 impl Task {
-    pub fn peer_status(&self) -> Option<String> {
+    pub fn peer_status(&self, displayed_rate: u64) -> Option<String> {
         if self.status != Status::Active {
             return None;
         }
@@ -164,9 +262,32 @@ impl Task {
                 format!("正在获取种子信息 · {answered} 个节点已握手")
             }
             PeerPhase::Checking => "正在校验本地文件".to_owned(),
+            PeerPhase::Ed2kRetry(attempt) => format!("等待第 {attempt} 次重新找源"),
+            PeerPhase::Ed2k {
+                tried,
+                connecting,
+                waiting,
+                transferring,
+            } => {
+                if transferring > 0 {
+                    if waiting > 0 {
+                        format!("{transferring} 个来源传输中 · {waiting} 个等待上传")
+                    } else {
+                        format!("{transferring} 个来源传输中")
+                    }
+                } else if waiting > 0 {
+                    format!("等待 {waiting} 个来源提供上传位置")
+                } else if connecting > 0 {
+                    format!("正在连接 {connecting} 个来源 · 已尝试 {tried} 个")
+                } else if tried > 0 {
+                    format!("继续找源 · 已尝试 {tried} 个")
+                } else {
+                    "正在查找电驴来源".to_owned()
+                }
+            }
             PeerPhase::Connecting(n) => format!("正在连接 {n} 个节点"),
             PeerPhase::Sharing if self.connections == 0 => "正在查找来源".to_owned(),
-            PeerPhase::Sharing if self.speed == 0 => {
+            PeerPhase::Sharing if displayed_rate == 0 => {
                 format!("已连接 {} 个节点，等待数据", self.connections)
             }
             PeerPhase::Sharing => format!("已连接 {} 个节点", self.connections),
@@ -184,15 +305,9 @@ impl Task {
         }
     }
 
-    pub fn eta(&self) -> String {
-        if self.status != Status::Active || self.speed == 0 || self.done >= self.total {
-            return "—".into();
-        }
-        let secs = (self.total - self.done).div_ceil(self.speed);
-        if secs >= 86_400 {
-            return format!("{} 天 {} 小时", secs / 86_400, secs / 3600 % 24);
-        }
-        format!("{:02}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
+    pub fn remaining_seconds(&self, rate: u64) -> Option<u64> {
+        (self.status == Status::Active && rate > 0 && self.done < self.total)
+            .then(|| (self.total - self.done).div_ceil(rate))
     }
 
     pub fn matches(&self, query: &str) -> bool {
@@ -203,6 +318,9 @@ impl Task {
     }
 
     pub fn category(&self) -> Category {
+        if archive_volume(&self.name) {
+            return Category::Archive;
+        }
         let extension = Path::new(&self.name)
             .extension()
             .and_then(|s| s.to_str())
@@ -210,21 +328,25 @@ impl Task {
             .to_ascii_lowercase();
         match extension.as_str() {
             "mp4" | "mkv" | "avi" | "mov" | "wmv" | "flv" | "webm" | "ts" | "m4v" | "rmvb"
-            | "m3u8" | "mpd" | "mpg" | "mpeg" => Category::Video,
-            "mp3" | "flac" | "aac" | "ogg" | "wav" | "wma" | "m4a" | "opus" | "ape" => {
-                Category::Music
-            }
-            "zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz" | "dmg" | "iso" | "zst" => {
-                Category::Archive
-            }
+            | "m3u8" | "mpd" | "mpg" | "mpeg" | "3gp" | "ogv" => Category::Video,
+            "mp3" | "flac" | "aac" | "ogg" | "wav" | "wma" | "m4a" | "opus" | "ape" | "aiff"
+            | "oga" | "m4b" => Category::Music,
+            "zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz" | "dmg" | "iso" | "zst" | "tgz"
+            | "cab" | "img" => Category::Archive,
             "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "txt" | "csv" | "epub"
-            | "md" | "rtf" | "mobi" => Category::Document,
-            "exe" | "msi" | "deb" | "rpm" | "appimage" | "pkg" | "apk" | "snap" | "msix" => {
-                Category::Program
-            }
+            | "md" | "rtf" | "mobi" | "azw3" | "odt" | "ods" | "odp" => Category::Document,
+            "exe" | "msi" | "deb" | "rpm" | "appimage" | "pkg" | "apk" | "snap" | "msix"
+            | "msixbundle" | "appx" | "appxbundle" | "xapk" | "aab" | "jar" => Category::Program,
             _ => Category::Other,
         }
     }
+}
+
+pub fn format_eta(secs: u64) -> String {
+    if secs >= 86_400 {
+        return format!("{} 天 {} 小时", secs / 86_400, secs / 3600 % 24);
+    }
+    format!("{:02}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
 }
 
 pub fn bytes(n: u64) -> String {
@@ -245,6 +367,21 @@ pub fn bytes(n: u64) -> String {
 
 pub fn rate(n: u64) -> String {
     format!("{}/s", bytes(n))
+}
+
+/// A bare number can be a version or page name. Only the conventional
+/// three-digit, nonzero volume following a known archive type qualifies.
+pub(crate) fn archive_volume(name: &str) -> bool {
+    let leaf = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let Some((archive, index)) = leaf.rsplit_once('.') else {
+        return false;
+    };
+    index.len() == 3
+        && index != "000"
+        && index.bytes().all(|b| b.is_ascii_digit())
+        && archive.rsplit_once('.').is_some_and(|(base, ext)| {
+            !base.is_empty() && (ext.eq_ignore_ascii_case("7z") || ext.eq_ignore_ascii_case("zip"))
+        })
 }
 
 /// Validate the entire batch before dispatch so a bad line never causes a
@@ -269,7 +406,7 @@ pub fn parse_submissions(
         }
         let source =
             normalize_source(line).map_err(|err| anyhow::anyhow!("第 {} 行：{err}", index + 1))?;
-        if !seen.insert(source.clone()) {
+        if !seen.insert(source_key(&source)) {
             continue;
         }
         if !filename.is_empty() {
@@ -401,6 +538,32 @@ pub(crate) fn has_ed2k_scheme(raw: &str) -> bool {
         .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("ed2k"))
 }
 
+/// This local choice is validated against the exact manifest by the media
+/// engine at download time. Credentials, paths and queries stay byte-exact.
+pub(crate) fn valid_variant_fragment(fragment: &str) -> bool {
+    let Some((index, digest)) = fragment
+        .strip_prefix("pf-v1=")
+        .and_then(|s| s.split_once('-'))
+    else {
+        return false;
+    };
+    index.parse::<u8>().is_ok_and(|n| n.to_string() == index)
+        && digest.len() == 64
+        && digest
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+}
+
+pub(crate) fn variant_origin(source: &str) -> &str {
+    if let Some((origin, fragment)) = source.split_once('#')
+        && valid_variant_fragment(fragment)
+        && crate::engine::http::is_media(origin)
+    {
+        return origin;
+    }
+    source
+}
+
 fn network_uri(raw: &str) -> Result<String> {
     ensure!(
         !raw.chars().any(|ch| ch.is_control() || ch.is_whitespace()),
@@ -427,10 +590,19 @@ fn network_uri(raw: &str) -> Result<String> {
                 "下载链接缺少主机地址"
             );
             reject_credentials(&url)?;
-            // The fragment is never part of an HTTP request or its identity.
-            url.set_fragment(None);
+            // Only a pinned media choice may survive as part of a task key.
+            if let Some(frag) = url.fragment()
+                && frag.starts_with("pf-v1=")
+                && crate::engine::http::is_media(url.as_str())
+            {
+                ensure!(valid_variant_fragment(frag), "视频选项无效，请重新选择画质");
+            } else {
+                url.set_fragment(None);
+            }
         }
-        "magnet" => validate_magnet(&url)?,
+        "magnet" => {
+            validate_magnet(&url)?;
+        }
         _ => bail!("仅支持 HTTP、HTTPS、磁力链接、电驴文件链接及本地种子文件"),
     }
     Ok(url.into())
@@ -444,14 +616,47 @@ fn reject_credentials(url: &Url) -> Result<()> {
     Ok(())
 }
 
-fn validate_magnet(url: &Url) -> Result<()> {
+pub(crate) type MagnetKey = (librqbit::dht::Id20, Option<Vec<usize>>);
+
+pub(crate) fn magnet_key(input: &str) -> Option<MagnetKey> {
+    let url = Url::parse(input).ok()?;
+    if url.scheme() != "magnet" {
+        return None;
+    }
+    validate_magnet(&url).ok()
+}
+
+/// Keep the first original URI for dispatch. A BT identity includes BEP 53
+/// file choices, while an eD2k name is only a local label for hash and size.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(crate) enum SourceKey {
+    Magnet(MagnetKey),
+    Ed2k([u8; 16], u64),
+    Exact(String),
+}
+
+pub(crate) fn source_key(source: &str) -> SourceKey {
+    if source.starts_with("magnet:")
+        && let Some(key) = magnet_key(source)
+    {
+        return SourceKey::Magnet(key);
+    }
+    if source.starts_with("ed2k:")
+        && let Ok(file) = crate::ed2k::FileLink::parse(source)
+    {
+        return SourceKey::Ed2k(file.hash, file.size);
+    }
+    SourceKey::Exact(source.to_owned())
+}
+
+fn validate_magnet(url: &Url) -> Result<MagnetKey> {
     ensure!(
         url.cannot_be_a_base() && url.path().is_empty(),
         "磁力链接应以 magnet:? 开头"
     );
     // Bound file selections before the engine parser can expand index ranges.
-    crate::engine::bt::magnet_selection(url)?;
-    let mut v1 = false;
+    let files = crate::engine::bt::magnet_selection(url)?;
+    let mut v1 = None;
     let mut v2 = false;
     for (key, value) in url.query_pairs() {
         if key == "tr"
@@ -462,8 +667,17 @@ fn validate_magnet(url: &Url) -> Result<()> {
         if key != "xt" {
             continue;
         }
-        if value.strip_prefix("urn:btih:").is_some_and(is_btih) {
-            v1 = true;
+        if let Some(hash) = value.strip_prefix("urn:btih:").filter(|s| is_btih(s)) {
+            // Validate the alphabet and exact length before decoding. Both
+            // accepted encodings identify the same 20 bytes in the BT engine.
+            let id = hash
+                .parse::<librqbit::dht::Id20>()
+                .context("无效的 BT 哈希值")?;
+            ensure!(
+                v1.is_none_or(|other| other == id),
+                "磁力链接包含不同的 BT 哈希值"
+            );
+            v1 = Some(id);
         } else if value
             .strip_prefix("urn:btmh:1220")
             .is_some_and(|hash| is_hex(hash, 64))
@@ -473,12 +687,9 @@ fn validate_magnet(url: &Url) -> Result<()> {
             bail!("磁力链接的 xt 参数无效，请检查哈希值和格式");
         }
     }
-    ensure!(v1 || v2, "磁力链接缺少有效的 xt 参数");
-    ensure!(
-        v1,
-        "暂不支持纯 BitTorrent v2 链接，请使用 v1 或混合磁力链接"
-    );
-    Ok(())
+    ensure!(v1.is_some() || v2, "磁力链接缺少有效的 xt 参数");
+    let id = v1.context("暂不支持纯 BitTorrent v2 链接，请使用 v1 或混合磁力链接")?;
+    Ok((id, files))
 }
 
 pub(crate) fn decode_thunder(data: &str) -> Result<String> {
@@ -531,6 +742,30 @@ mod tests {
         let invalid = format!("{input}\nfile:///private/file");
         let err = parse_submissions(&invalid, &dir, "", false).expect_err("bad line");
         assert!(err.to_string().contains("第 6 行"));
+        Ok(())
+    }
+
+    #[test]
+    fn media_choice_keeps_only_a_canonical_manifest_selector() -> Result<()> {
+        let digest = "ae".repeat(32);
+        for extension in ["mpd", "M3U8"] {
+            let plain = format!("https://example.org/course.{extension}?ref=%2F+A%23");
+            let choice = format!("{plain}#pf-v1=10-{digest}");
+            assert_eq!(network_uri(&choice)?, choice);
+            assert_eq!(network_uri(&format!("{plain}#ignored"))?, plain);
+            for invalid in ["+1", "01", "256", "", "1.0"] {
+                assert!(network_uri(&format!("{plain}#pf-v1={invalid}-{digest}")).is_err());
+            }
+            for bad in [
+                digest.to_uppercase(),
+                "a".repeat(63),
+                "b".repeat(65),
+                "g".repeat(64),
+            ] {
+                assert!(network_uri(&format!("{plain}#pf-v1=0-{bad}")).is_err());
+            }
+        }
+        assert_eq!(network_uri(&format!("{URI}#pf-v1=0-{digest}"))?, URI);
         Ok(())
     }
 
@@ -742,18 +977,51 @@ mod tests {
             ..Task::default()
         };
         assert_eq!(task.progress(), 0.0);
-        assert_eq!(task.eta(), "—");
+        assert_eq!(task.remaining_seconds(task.speed), None);
         task.total = 241;
-        assert_eq!(task.eta(), "00:01:01");
+        assert_eq!(task.remaining_seconds(0), None);
+        assert_eq!(
+            task.remaining_seconds(task.speed)
+                .map(format_eta)
+                .as_deref(),
+            Some("00:01:01")
+        );
+        assert_eq!(format_eta(90_000), "1 天 1 小时");
         task.done = 300;
         assert_eq!(task.progress(), 1.0);
-        assert_eq!(task.eta(), "—");
+        assert_eq!(task.remaining_seconds(task.speed), None);
         task.status = Status::Seeding;
         task.total = 0;
         assert!(task.status.is_running() && task.status.is_finished());
         assert_eq!(task.progress(), 1.0);
         assert_eq!(rate(1536), "1.5 KB/s");
         assert_eq!(bytes(1024 * 1024), "1.0 MB");
+    }
+
+    #[test]
+    fn common_download_formats_and_archive_volumes_use_their_file_category() {
+        for (category, names) in [
+            (
+                Category::Archive,
+                "a.tgz a.cab a.img a.7z.001 a.zip.010 a.part01.rar",
+            ),
+            (
+                Category::Program,
+                "a.msixbundle a.appx a.appxbundle a.xapk a.aab a.jar",
+            ),
+            (Category::Video, "a.ogv a.3gp"),
+            (Category::Music, "a.aiff a.oga a.m4b"),
+            (Category::Document, "a.odp a.ods a.odt a.azw3"),
+            (Category::Other, "a.001 a.zip.000 a.mp4.003 a.tmp"),
+        ] {
+            for name in names.split_ascii_whitespace() {
+                let task = Task {
+                    name: name.to_uppercase(),
+                    ..Task::default()
+                };
+                assert_eq!(task.category(), category, "{name}");
+            }
+        }
     }
 
     #[test]

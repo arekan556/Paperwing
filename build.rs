@@ -20,7 +20,6 @@ fn main() {
     }
     // Package a downsampled copy of the same PNG used by the OS and extension.
     sources.push(r#"("app.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/app.png")) as &[u8]),"#.into());
-    sources.push(r#"("falcon.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/falcon.png")) as &[u8]),"#.into());
     sources.sort();
     fs::write(
         Path::new(&out).join("assets.rs"),
@@ -30,10 +29,10 @@ fn main() {
     #[cfg(windows)]
     winresource::WindowsResource::new()
         .set_icon("assets/app.ico")
-        .set("ProductName", "Peregrine Falcon")
-        .set("FileDescription", "Peregrine Falcon")
-        .set("OriginalFilename", "Peregrine Falcon.exe")
-        .set("InternalName", "peregrine-falcon")
+        .set("ProductName", "Paperwing")
+        .set("FileDescription", "Paperwing")
+        .set("OriginalFilename", "Paperwing.exe")
+        .set("InternalName", "paperwing")
         .compile()
         .expect("Windows resources");
 }

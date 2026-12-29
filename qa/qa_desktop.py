@@ -1,4 +1,4 @@
-"""Run a local Peregrine QA command on a fresh, non-displayed Win32 desktop.
+"""Run a local Paperwing QA command on a fresh, non-displayed Win32 desktop.
 
     python qa/qa_desktop.py python -B -X utf8 -u qa/desktop_edges.py app.exe
 

@@ -1,5 +1,5 @@
-import { LinkError, sendLinks } from "./common.js";
-import { watchDownloads } from "./capture.js";
+import { LinkError } from "./common.js";
+import { sendTrackedLinks, watchDownloads } from "./capture.js";
 import { observePages } from "./observer.js";
 
 // Register listeners synchronously on every MV3 service-worker start.
@@ -7,9 +7,9 @@ watchDownloads(chrome);
 observePages(chrome);
 
 const menus = [
-  { id: "pf-link", title: "使用 Peregrine Falcon 下载此链接", contexts: ["link"] },
-  { id: "pf-media", title: "发送媒体链接到 Peregrine Falcon", contexts: ["audio", "video", "image"] },
-  { id: "pf-selection", title: "发送选中的链接到 Peregrine Falcon", contexts: ["selection"] }
+  { id: "pf-link", title: "使用 Paperwing 下载此链接", contexts: ["link"] },
+  { id: "pf-media", title: "发送媒体链接到 Paperwing", contexts: ["audio", "video", "image"] },
+  { id: "pf-selection", title: "发送选中的链接到 Paperwing", contexts: ["selection"] }
 ];
 
 chrome.runtime.onInstalled.addListener(() => {
@@ -32,7 +32,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   }
   let text, color, title;
   try {
-    const count = await sendLinks(input);
+    const count = await sendTrackedLinks(input);
     text = "✓";
     color = "#126fff";
     title = `已发送 ${count} 个链接，请在桌面端确认。`;

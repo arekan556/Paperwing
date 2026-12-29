@@ -249,6 +249,16 @@ float2 to_tile_position(float2 unit_vertex, AtlasTile tile) {
     return (float2(tile.bounds.origin) + unit_vertex * float2(tile.bounds.size)) / atlas_size;
 }
 
+// A transformed sprite may land less than half a texel from its edge.
+// Clamp only those samples, so bilinear filtering cannot pick up its neighbor.
+float4 tile_texel_centers(AtlasTile tile) {
+    float2 atlas_size;
+    t_sprite.GetDimensions(atlas_size.x, atlas_size.y);
+    float2 lo = float2(tile.bounds.origin) + 0.5;
+    float2 hi = float2(tile.bounds.origin) + float2(tile.bounds.size) - 0.5;
+    return float4(lo / atlas_size, hi / atlas_size);
+}
+
 // Selects corner radius based on quadrant.
 float pick_corner_radius(float2 center_to_point, Corners corner_radii) {
     if (center_to_point.x < 0.) {
@@ -1083,6 +1093,7 @@ struct MonochromeSprite {
 struct MonochromeSpriteVertexOutput {
     float4 position: SV_Position;
     float2 tile_position: POSITION;
+    nointerpolation float4 tile_limits: TEXCOORD1;
     nointerpolation float4 color: COLOR;
     float4 clip_distance: SV_ClipDistance;
 };
@@ -1090,6 +1101,7 @@ struct MonochromeSpriteVertexOutput {
 struct MonochromeSpriteFragmentInput {
     float4 position: SV_Position;
     float2 tile_position: POSITION;
+    nointerpolation float4 tile_limits: TEXCOORD1;
     nointerpolation float4 color: COLOR;
     float4 clip_distance: SV_ClipDistance;
 };
@@ -1108,13 +1120,15 @@ MonochromeSpriteVertexOutput monochrome_sprite_vertex(uint vertex_id: SV_VertexI
     MonochromeSpriteVertexOutput output;
     output.position = device_position;
     output.tile_position = tile_position;
+    output.tile_limits = tile_texel_centers(sprite.tile);
     output.color = color;
     output.clip_distance = clip_distance;
     return output;
 }
 
 float4 monochrome_sprite_fragment(MonochromeSpriteFragmentInput input): SV_Target {
-    float sample = t_sprite.Sample(s_sprite, input.tile_position).r;
+    float2 uv = clamp(input.tile_position, input.tile_limits.xy, input.tile_limits.zw);
+    float sample = t_sprite.Sample(s_sprite, uv).r;
     float alpha_corrected = apply_contrast_and_gamma_correction(sample, input.color.rgb, grayscale_enhanced_contrast, gamma_ratios);
     return float4(input.color.rgb, input.color.a * alpha_corrected);
 }
@@ -1138,6 +1152,7 @@ struct PolychromeSprite {
 
 struct PolychromeSpriteVertexOutput {
     nointerpolation uint sprite_id: TEXCOORD0;
+    nointerpolation float4 tile_limits: TEXCOORD1;
     float4 position: SV_Position;
     float2 tile_position: POSITION;
     float4 clip_distance: SV_ClipDistance;
@@ -1145,6 +1160,7 @@ struct PolychromeSpriteVertexOutput {
 
 struct PolychromeSpriteFragmentInput {
     nointerpolation uint sprite_id: TEXCOORD0;
+    nointerpolation float4 tile_limits: TEXCOORD1;
     float4 position: SV_Position;
     float2 tile_position: POSITION;
 };
@@ -1162,6 +1178,7 @@ PolychromeSpriteVertexOutput polychrome_sprite_vertex(uint vertex_id: SV_VertexI
     PolychromeSpriteVertexOutput output;
     output.position = device_position;
     output.tile_position = tile_position;
+    output.tile_limits = tile_texel_centers(sprite.tile);
     output.sprite_id = sprite_id;
     output.clip_distance = clip_distance;
     return output;
@@ -1169,7 +1186,8 @@ PolychromeSpriteVertexOutput polychrome_sprite_vertex(uint vertex_id: SV_VertexI
 
 float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Target {
     PolychromeSprite sprite = poly_sprites[input.sprite_id];
-    float4 sample = t_sprite.Sample(s_sprite, input.tile_position);
+    float2 uv = clamp(input.tile_position, input.tile_limits.xy, input.tile_limits.zw);
+    float4 sample = t_sprite.Sample(s_sprite, uv);
     float distance = quad_sdf(input.position.xy, sprite.bounds, sprite.corner_radii);
 
     float4 color = sample;

@@ -1,5 +1,5 @@
 //! A site rule stores only a canonical host. It applies to the original job
-//! URL regardless of later HTTP redirects, mirrors, or HLS playlist URLs.
+//! URL regardless of later HTTP redirects, mirrors, or media manifest URLs.
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{

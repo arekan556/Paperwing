@@ -3,11 +3,11 @@
 .SYNOPSIS
 Build a local, signed Windows release. Never uploads or registers anything.
 .EXAMPLE
-.\prepare-release.ps1 -OutputDirectory .\dist\v1.0 -FeedUrl https://updates.example.org/manifest.json
+.\prepare-release.ps1 -OutputDirectory .\dist\v1.0.0 -FeedUrl https://github.com/arekan556/Paperwing/releases/latest/download/manifest.json
 .EXAMPLE
-.\prepare-release.ps1 -Fresh .\dist\v1.0.1 -Base .\old\PeregrineFalcon -Notes 'Resume fixes'
+.\prepare-release.ps1 -Fresh .\dist\v1.0.1 -Base .\old\Paperwing -Notes 'Resume fixes'
 .EXAMPLE
-.\prepare-release.ps1 -Fresh .\dist\cdn -FeedUrl 'https://updates.example.org/manifest.json' -FullUrl 'https://cdn.example.org/{file}'
+.\prepare-release.ps1 -Fresh .\dist\candidate -FeedUrl 'https://github.com/arekan556/Paperwing/releases/latest/download/manifest.json' -FullUrl 'https://github.com/arekan556/Paperwing/releases/latest/download/{file}'
 #>
 [CmdletBinding()]
 param(
@@ -17,6 +17,7 @@ param(
     [string]$FullUrl,
     [string]$Notes,
     [ValidateRange(1,180)][int]$Days = 90,
+    # Keep using the original DPAPI key. Renaming the app does not rotate its trust anchor.
     [string]$KeyPath = (Join-Path $env:LOCALAPPDATA 'PeregrineFalconPublisher\release-v1.dpapi'),
     [switch]$SkipBuild,
     [string]$AppExe,
@@ -117,8 +118,11 @@ if (![IO.File]::Exists($privateKey) -or ![IO.File]::Exists($publicKey)) {
 if ((Get-Item -LiteralPath $publicKey).Length -ne 32) { throw 'Expected a raw 32-byte Ed25519 public key.' }
 if ($Base) {
     $Base = Resolve-PfReleasePath $Base
-    if (![IO.File]::Exists((Join-Path $Base 'Peregrine Falcon.exe'))) {
-        throw 'Use the extracted old PeregrineFalcon directory as -Base.'
+    $baseApp = Join-Path $Base 'Paperwing.exe'
+    if (![IO.File]::Exists($baseApp)) { throw 'Use an extracted earlier Paperwing directory as -Base.' }
+    $baseInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo($baseApp)
+    if ($baseInfo.ProductName -cne 'Paperwing' -or $baseInfo.OriginalFilename -cne 'Paperwing.exe') {
+        throw 'The delta base must be a Paperwing release.'
     }
 }
 
@@ -135,18 +139,14 @@ try {
     } else {
         $target = if ($oldTarget) { Resolve-PfReleasePath $oldTarget } else { Join-Path $PSScriptRoot 'target' }
         $build = @('build','--locked','--offline','--release','--manifest-path',$manifest,'--target-dir',$target)
-        $app = Join-Path $target 'release\peregrine-falcon.exe'
+        $app = Join-Path $target 'release\paperwing.exe'
         $tool = Join-Path $target 'release\pf-release.exe'
         $env:PEREGRINE_UPDATE_URL = if ($FeedUrl) { $FeedUrl } else { $null }
         $env:PEREGRINE_FULL_UPDATE_URL = if ($FullUrl) { $FullUrl } else { $null }
         Invoke-PfReleaseTool 'cargo' ($build + @('--bin','pf-release','--features','release-tools'))
     }
     Invoke-PfReleaseTool $tool @('verify-key',$privateKey,$publicKey)
-    if (!$SkipBuild) { Invoke-PfReleaseTool 'cargo' ($build + @('--bin','peregrine-falcon')) }
-    $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($app)
-    if ($info.ProductName -cne 'Peregrine Falcon' -or $info.ProductVersion -cne $version) {
-        throw "Expected Peregrine Falcon $version. Rebuild the app from this checkout."
-    }
+    if (!$SkipBuild) { Invoke-PfReleaseTool 'cargo' ($build + @('--bin','paperwing')) }
 
     # Use the existing packaging script in an isolated build layout, even for
     # a caller-provided executable. Keep intermediate contents out of the feed.
@@ -154,12 +154,12 @@ try {
     $work = (New-Item -ItemType Directory -Path (Join-Path $parent $token)).FullName
     $env:CARGO_TARGET_DIR = $work
     $null = [IO.Directory]::CreateDirectory((Join-Path $work 'release'))
-    [IO.File]::Copy($app, (Join-Path $work 'release\peregrine-falcon.exe'), $false)
+    [IO.File]::Copy($app, (Join-Path $work 'release\paperwing.exe'), $false)
     $bundle = & (Join-Path $PSScriptRoot 'package-windows.ps1') -OutputDirectory $work -Profile release -SkipBuild
     $extension = Join-Path $bundle 'browser\extension'
     $extensionFiles = @('manifest.json','background.js','common.js','capture.js','observer.js','overlay.js',
         'popup.html','popup.css','popup.js','icons/16.png','icons/32.png','icons/48.png','icons/128.png')
-    $desktopFiles = @('Peregrine Falcon.exe','PORTABLE.md','LICENSE','SHA256SUMS','browser/README.md',
+    $desktopFiles = @('Paperwing.exe','PORTABLE.md','LICENSE','SHA256SUMS','browser/README.md',
         'browser/register.ps1','browser/unregister.ps1') + @($extensionFiles | ForEach-Object { "browser/extension/$_" })
     if ([IO.File]::Exists((Join-Path $bundle 'THIRD-PARTY-NOTICES.txt'))) { $desktopFiles += 'THIRD-PARTY-NOTICES.txt' }
     foreach ($file in Get-ChildItem -LiteralPath $bundle -Force -Recurse -File) {
@@ -195,6 +195,9 @@ try {
     # Read back the files to catch I/O errors and argument quoting mistakes.
     $envelope = [IO.File]::ReadAllText((Join-Path $ready 'manifest.json')) | ConvertFrom-Json
     $signed = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($envelope.payload)) | ConvertFrom-Json
+    if ($signed.application -cne 'paperwing' -or $signed.platform -cne 'windows-x64' -or $signed.schema -ne 1) {
+        throw 'Unexpected update identity. Rebuild pf-release for Paperwing on Windows x64.'
+    }
     if ($signed.version -cne $version -or $signed.notes -cne $Notes) {
         throw 'Signed version or notes differ from the input. For embedded double quotes, use PowerShell 7.3 or newer.'
     }
@@ -233,11 +236,9 @@ try {
     }
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $displayVersion = $version -creplace '^(\d+\.\d+)\.0$', '$1'
-    $extensionVersion = $mv3.version -creplace '^(\d+\.\d+)\.0$', '$1'
-    $desktopZip = "Peregrine-Falcon-$displayVersion-windows-x64.zip"
-    $extensionZip = "Peregrine-Falcon-Extension-$extensionVersion.zip"
-    New-PfReleaseZip (Join-Path $ready $desktopZip) $bundle $desktopFiles 'PeregrineFalcon/'
+    $desktopZip = 'Paperwing-Windows-x64.zip'
+    $extensionZip = 'Paperwing-Extension.zip'
+    New-PfReleaseZip (Join-Path $ready $desktopZip) $bundle $desktopFiles 'Paperwing/'
     New-PfReleaseZip (Join-Path $ready $extensionZip) $extension $extensionFiles
     $expected = @('manifest.json',$desktopZip,$extensionZip) + @($artifacts | ForEach-Object { $_.name })
     $files = @(Get-ChildItem -LiteralPath $ready -Force)
@@ -246,7 +247,8 @@ try {
         if ($file.PSIsContainer -or $file.Name -cnotin $expected) { throw 'Unexpected release entry.' }
         "$(Get-PfReleaseHash $file.FullName)  $($file.Name)"
     }
-    [IO.File]::WriteAllLines((Join-Path $ready 'SHA256SUMS'), [string[]]$sums, [Text.UTF8Encoding]::new($false))
+    # The portable ZIP keeps its internal SHA256SUMS without a file extension.
+    [IO.File]::WriteAllLines((Join-Path $ready 'SHA256SUMS.txt'), [string[]]$sums, [Text.UTF8Encoding]::new($false))
     if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($ready)) -ne $work -or
         [IO.Path]::GetFullPath($destination) -ne (Join-Path $parent ([IO.Path]::GetFileName($destination)))) {
         throw 'Unexpected staging or destination path.'

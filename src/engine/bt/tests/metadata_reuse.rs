@@ -205,6 +205,114 @@ async fn same_hash_reuses_only_exact_info_with_the_new_selection_and_tracker() -
 }
 
 #[tokio::test]
+async fn verified_manifest_resolves_a_previous_metadata_timeout_without_starting() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let root = profile.path().join("bt");
+    let mut queue = Queue::load(root.clone(), Settings::default())?;
+    let bytes = multi_file(false);
+    let hash = Metadata::parse(&bytes)?.hash;
+    let mut job = Job::new(&root, magnet(profile.path(), &hash, "&so=1"), &[])?;
+    let source = job.task.source.clone();
+    let id = job.task.gid.clone();
+    job.set_status(Status::Error);
+    job.task.error = "磁力解析超时（180 秒），没有节点完成握手".into();
+    queue.jobs.push(job);
+    queue.save()?;
+    drop(queue);
+
+    // A missing or mismatched dictionary cannot clear the diagnostic.
+    let dest = cache(&root, &id);
+    assert_eq!(
+        Queue::load(root.clone(), Settings::default())?.jobs[0]
+            .task
+            .status,
+        Status::Error
+    );
+    fs::write(&dest, torrent("wrong.txt"))?;
+    assert_eq!(
+        Queue::load(root.clone(), Settings::default())?.jobs[0]
+            .task
+            .status,
+        Status::Error
+    );
+    fs::write(&dest, &bytes)?;
+    let mut recovered = Queue::load(root.clone(), Settings::default())?;
+    recovered.tick().await?;
+    assert!(recovered.session.is_none());
+    let job = &recovered.jobs[0];
+    assert_eq!(job.task.status, Status::Paused);
+    assert_eq!(job.task.name, "pack");
+    assert_eq!(job.task.source, source);
+    assert_eq!(job.task.gid, id);
+    assert_eq!(job.files, Some(vec![1]));
+    assert_eq!((job.task.total, job.task.done), (3, 0));
+    assert!(job.task.error.is_empty() && job.folder.is_none() && !job.directory.exists());
+    let saved: Saved<Vec<Job>> = serde_json::from_slice(&fs::read(root.join("queue.json"))?)?;
+    assert_eq!(saved.jobs[0].task.status, Status::Paused);
+    assert_eq!(fs::read(dest)?, bytes);
+    Ok(())
+}
+
+#[test]
+fn cached_torrent_never_reclassifies_a_storage_error_or_duplicates_a_pending_task() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let root = profile.path().join("bt");
+    let mut queue = Queue::load(root.clone(), Settings::default())?;
+    let bytes = torrent("a.txt");
+    let hash = Metadata::parse(&bytes)?.hash;
+    let mut job = Job::new(&root, magnet(profile.path(), &hash, ""), &[])?;
+    let mut other = Job::new(&root, magnet(profile.path(), &hash, ""), &[])?;
+    other.set_status(Status::Paused);
+    job.set_status(Status::Error);
+    job.task.error = "D 盘空间不足".into();
+    fs::write(cache(&root, &job.task.gid), &bytes)?;
+    queue.jobs.push(job);
+    queue.save()?;
+    let mut loaded = Queue::load(root.clone(), Settings::default())?;
+    assert_eq!(loaded.jobs[0].task.status, Status::Error);
+    assert_eq!(loaded.jobs[0].task.error, "D 盘空间不足");
+    loaded.jobs[0].task.error = "磁力解析超时（180 秒）".into();
+    loaded.jobs.push(other);
+    loaded.save()?;
+    let loaded = Queue::load(root, Settings::default())?;
+    assert_eq!(loaded.jobs[0].task.status, Status::Error);
+    assert_eq!(loaded.jobs[1].task.status, Status::Paused);
+    Ok(())
+}
+
+#[tokio::test]
+async fn bt_failure_can_recover_from_a_later_verified_picker_without_download() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let root = profile.path().join("bt");
+    let mut queue = Queue::load(root.clone(), Settings::default())?;
+    let info = torrent("a.txt");
+    let hash = Metadata::parse(&info)?.hash;
+    let mut failed = Job::new(&root, magnet(profile.path(), &hash, "&so=0"), &[])?;
+    failed.set_status(Status::Error);
+    let dest = cache(&root, &failed.task.gid);
+    let source = failed.task.source.clone();
+    let mut other = Job::new(&root, request(profile.path(), true)?, &[])?;
+    other.restrict_trackers = true;
+    let old = cache(&root, &other.task.gid);
+    queue.jobs.extend([failed, other]);
+    queue.save()?;
+    let (_tx, rx) = tokio::sync::watch::channel(false);
+    let rows = inspect_magnet(profile.path().to_owned(), source, Default::default(), rx)?;
+    assert_eq!(rows.len(), 1);
+    queue.jobs.pop();
+    fs::remove_file(old)?;
+    queue.save()?;
+    assert!(!dest.exists());
+    queue.recover_manifest(0)?;
+    assert_eq!(fs::read(dest)?, info);
+    assert!(queue.jobs[0].restrict_trackers);
+    assert_eq!(queue.jobs[0].files.as_deref(), Some(&[0][..]));
+    assert!(queue.session.is_none());
+    assert!(!queue.jobs[0].directory.exists());
+    Ok(())
+}
+
+#[tokio::test]
 async fn retry_of_a_legacy_unresolved_job_recovers_without_network_discovery() -> Result<()> {
     let profile = tempfile::tempdir()?;
     let root = profile.path().join("bt");
@@ -268,17 +376,20 @@ async fn recycled_info_survives_restart_until_the_matching_record_is_forgotten()
     );
     let dir = root.join("recycled");
     let files = fs::read_dir(&dir)?.collect::<std::io::Result<Vec<_>>>()?;
-    assert_eq!(files.len(), 1);
-    assert_eq!(fs::read(files[0].path())?, bare);
+    assert_eq!(files.len(), 2);
+    let manifest = dir.join(format!("{gid}.outputs.json"));
+    let torrent = dir.join(format!("{hash}.{gid}.restricted.torrent"));
+    assert_eq!(fs::read(&torrent)?, bare);
+    assert!(!fs::read_to_string(&manifest)?.contains("secret"));
     let unrelated = dir.join("other.torrent");
     fs::write(&unrelated, b"untouched")?;
     forget_archived(
         profile.path(),
         &["bt-../other".into(), recovered.task.gid.clone()],
     );
-    assert!(files[0].path().is_file());
+    assert!(torrent.is_file() && manifest.is_file());
     forget_archived(profile.path(), &[gid]);
-    assert!(!files[0].path().exists());
+    assert!(!torrent.exists() && !manifest.exists());
     assert_eq!(fs::read(unrelated)?, b"untouched");
     assert!(Path::new(&local.source).is_file());
     assert_eq!(Job::new(&root, source, &queue.jobs)?.task.total, 0);

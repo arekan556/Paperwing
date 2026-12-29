@@ -9,7 +9,9 @@ mod dht_cache;
 mod metadata;
 mod preview;
 pub(crate) use preview::inspect_magnet;
+mod reselect;
 mod selection;
+pub(crate) use reselect::selection_for_task;
 #[cfg(test)]
 mod tests;
 
@@ -20,7 +22,7 @@ use super::{
 };
 use crate::model::{PeerPhase, Settings, Status, Submission, Task};
 use anyhow::{Context, Result, ensure};
-pub(crate) use archived::forget_archived;
+pub(crate) use archived::{forget_archived, purge_outputs, verify_outputs};
 use librqbit::limits::LimitsConfig;
 use librqbit::storage::StorageFactoryExt;
 use librqbit::{
@@ -28,7 +30,7 @@ use librqbit::{
     SessionOptions, TorrentStatsState,
 };
 use metadata::Metadata;
-pub(crate) use metadata::{inspect, magnet_selection, selected_source};
+pub(crate) use metadata::{inspect, magnet_selection, selected_source, source_with_selection};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
@@ -54,6 +56,8 @@ struct Job {
     /// Original metainfo indices, including any gaps for BEP 47 padding.
     #[serde(default)]
     files: Option<Vec<usize>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    outputs: Option<metadata::Outputs>,
     // A previously known private tracker must stay protected after its URL
     // is stripped from reusable metadata.
     #[serde(default)]
@@ -102,7 +106,7 @@ fn session_options(online: bool) -> SessionOptions {
         outbound_utp: online,
         disable_upload: cfg!(test),
         web_seed_filter: Some(Arc::new(|_| false)),
-        client_name_and_version: Some("Peregrine Falcon/1.0".into()),
+        client_name_and_version: Some("Paperwing/1.0".into()),
         encryption: if online {
             librqbit::EncryptionPolicy::Prefer
         } else {
@@ -126,6 +130,8 @@ fn persist(path: &Path, bytes: &[u8]) -> Result<()> {
 fn cache(root: &Path, gid: &str) -> PathBuf {
     root.join(format!("{gid}.torrent"))
 }
+
+const METADATA_TIMEOUT: &str = "磁力解析超时（";
 
 // List-only obtains the manifest before any peer-provided paths reach disk.
 async fn resolve(
@@ -166,16 +172,73 @@ async fn resolve_watched(
     match resolve_metadata(query, timeout_s).await {
         Err(error) if error.is::<tokio::time::error::Elapsed>() => {
             use std::sync::atomic::Ordering::Relaxed;
-            let asked = progress.tried.load(Relaxed);
+            let asked = progress.tried.load(Relaxed) + progress.asked_again.load(Relaxed);
             let handshakes = progress.connected.load(Relaxed);
             let reason = if handshakes > 0 {
-                format!("已与 {handshakes} 个节点握手，未收到完整种子信息")
+                "未收到完整种子信息"
             } else if asked > 0 {
-                format!("已尝试 {asked} 个节点，均未完成握手")
+                "没有节点完成握手"
             } else {
-                "尚未找到可连接的节点，请检查网络或换用本地种子".to_owned()
+                "尚未找到可连接的节点，请检查网络或换用本地种子"
             };
-            anyhow::bail!("磁力解析超时（{timeout_s} 秒），{reason}")
+            // A metadata timeout is not necessarily a connection timeout.
+            // Keep aggregate counts only, never tracker URLs or peer addresses.
+            let mut report = format!(
+                "{METADATA_TIMEOUT}{timeout_s} 秒），{reason}\n尝试 {asked} 次 · 握手 {handshakes} 次"
+            );
+            let (answered, failed) = progress.trackers();
+            if answered + failed > 0 {
+                report.push_str(&format!(" · Tracker 应答 {answered} 个"));
+            }
+            if asked > 0 {
+                report.push_str(&format!(
+                    "\nTCP 接通 {} · uTP 接通 {} · DHT 推荐 {}",
+                    progress.tcp.connected.load(Relaxed),
+                    progress.utp.connected.load(Relaxed),
+                    progress.from_dht.load(Relaxed)
+                ));
+            }
+            use librqbit::PeerFailure;
+            let mut detail = PeerFailure::ALL
+                .into_iter()
+                .filter_map(|why| {
+                    let count = progress.failed_for(why);
+                    let label = match why {
+                        PeerFailure::HungUp => "握手前断开",
+                        PeerFailure::NoMetadata => "未提供有效种子信息",
+                        PeerFailure::Closed => "握手后断开",
+                        PeerFailure::Silent => "等待回复超时",
+                        PeerFailure::Refused => "拒绝连接",
+                        PeerFailure::NoAnswer => "连接无应答",
+                        PeerFailure::Unreachable => "网络不可达",
+                        PeerFailure::Blocked => "本机拒绝连接",
+                        PeerFailure::Proxy => "代理连接失败",
+                        PeerFailure::Encryption => "加密协商失败",
+                        PeerFailure::WrongTorrent => "任务或节点标识不符",
+                        PeerFailure::Other => "其他连接错误",
+                    };
+                    (count > 0).then(|| (count, format!("{label} {count}")))
+                })
+                .collect::<Vec<_>>();
+            detail.sort_by_key(|(count, _)| std::cmp::Reverse(*count));
+            if !detail.is_empty() {
+                report.push('\n');
+                report.push_str(
+                    &detail
+                        .into_iter()
+                        .map(|(_, s)| s)
+                        .collect::<Vec<_>>()
+                        .join(" · "),
+                );
+            }
+            if handshakes == 0
+                && progress.failed_for(PeerFailure::HungUp) > 0
+                && progress.utp.tried.load(Relaxed) > 0
+                && progress.utp.connected.load(Relaxed) == 0
+            {
+                report.push_str("\n请检查网络或代理是否允许 BT 和 UDP 连接");
+            }
+            anyhow::bail!("{report}")
         }
         other => other,
     }
@@ -267,6 +330,7 @@ impl Job {
             folder: None,
             hash,
             files,
+            outputs: None,
             restrict_trackers,
             public_trackers: false,
             checked_history: true,
@@ -285,6 +349,7 @@ impl Job {
         self.task.upload = 0;
         self.task.connections = 0;
         self.task.peers = None;
+        self.task.diagnostics = None;
     }
 
     fn verified_size(&self, meta: &Metadata) -> Result<u64> {
@@ -310,7 +375,7 @@ impl Job {
                 "磁力链接无效"
             );
             if let Some(folder) = &self.folder {
-                metadata::check_owner(folder, &self.task.gid)?;
+                self.check_folder(folder)?;
             }
             return Ok(());
         }
@@ -330,7 +395,11 @@ impl Job {
         let meta = Metadata::parse(&bytes)?;
         self.verified_size(&meta)?;
         if let Some(folder) = &self.folder {
-            meta.check_resume(folder, &self.task.gid, self.files.as_deref())?;
+            if self.outputs.is_some() {
+                self.resume_outputs(&meta, folder, self.files.as_deref())?;
+            } else {
+                meta.check_resume(folder, &self.task.gid, self.files.as_deref())?;
+            }
         }
         if !from_disk {
             persist(&path, &bytes)?;
@@ -423,43 +492,55 @@ impl Job {
         self.task.total = total;
         self.task.name.clone_from(&meta.name);
         let resume = self.folder.is_some();
-        let folder = match &self.folder {
+        let (folder, outputs) = match &self.folder {
             Some(folder) => {
-                let allocated = meta.check_resume(folder, &self.task.gid, self.files.as_deref())?;
-                disk::check(folder, total.saturating_sub(allocated))?;
-                folder.clone()
+                let (existing, outputs) =
+                    self.resume_outputs(&meta, folder, self.files.as_deref())?;
+                disk::check(folder, total.saturating_sub(existing.allocated))?;
+                (folder.clone(), outputs)
             }
             None => {
                 self.task.path = self.directory.join(&meta.name);
                 disk::check(&self.directory, total)?;
-                meta.allocate(&self.directory, &self.task.gid)?
+                let folder = meta.allocate(&self.directory, &self.task.gid)?;
+                let outputs = metadata::Outputs::new(&folder)?;
+                (folder, outputs)
             }
         };
         self.task.path = meta.output(&folder);
+        let plan = selection::Selection {
+            folder: folder.clone(),
+            indices: self.files.clone(),
+            outputs: Arc::new(std::sync::Mutex::new(outputs)),
+        };
         let options = AddTorrentOptions {
             output_folder: Some(folder.to_str().context("目录编码无效")?.to_owned()),
             overwrite: resume,
             only_files: self.files.clone(),
-            storage_factory: Some({
-                selection::Selection {
-                    folder: folder.clone(),
-                    indices: self.files.clone(),
-                    resume,
-                }
-                .boxed()
-            }),
+            storage_factory: Some(plan.clone().boxed()),
             initial_peers: Some(peers),
             trackers: Some(trackers),
-            disable_trackers: cfg!(test),
+            // Mirror the lookup's isolation rule. Only explicit, ignored
+            // network probes opt into a session with public DHT enabled.
+            disable_trackers: cfg!(test) && session.get_dht().is_none(),
             ..Default::default()
         };
         let result = session
             .add_torrent(AddTorrent::from_bytes(bytes), Some(options))
             .await;
-        // A first open may have failed because an unrelated file appeared.
-        // Only a successful exclusive creation grants future overwrite rights.
-        if !resume && !matches!(result, Ok(AddTorrentResponse::Added(..))) {
-            metadata::release_marker(&folder, &self.task.gid);
+        // Storage initialization can fail after creating a subset. Retain
+        // only those exclusive creations, never the path that collided.
+        let mut outputs = plan.outputs()?.clone();
+        if !matches!(result, Ok(AddTorrentResponse::Added(..))) {
+            if !resume && outputs.files.is_empty() {
+                metadata::release_marker(&folder, &self.task.gid);
+            } else {
+                outputs.closed();
+                self.outputs = Some(outputs);
+                self.folder = Some(folder.clone());
+            }
+        } else {
+            self.outputs = Some(outputs);
         }
         match result? {
             AddTorrentResponse::Added(_, handle) => {
@@ -473,6 +554,25 @@ impl Job {
     }
 
     async fn poll(&mut self, root: &Path, session: &Arc<Session>) -> Result<bool> {
+        use crate::model::{BtDiagnostics, TransferDiagnostics};
+        use std::sync::atomic::Ordering::Relaxed;
+        // Keep the resolver sample when handing over to the data connection.
+        // The two phases measure different events, including on the same peer.
+        if let Some(p) = self.lookup.as_ref() {
+            self.task.diagnostics = Some(TransferDiagnostics::Bt(BtDiagnostics {
+                attempts: p
+                    .tried
+                    .load(Relaxed)
+                    .saturating_add(p.asked_again.load(Relaxed)),
+                handshakes: p.connected.load(Relaxed),
+                trackers: p.trackers().0,
+                tracker_peers: p.from_trackers.load(Relaxed),
+                dht_peers: p.from_dht.load(Relaxed),
+                tcp: p.tcp.connected.load(Relaxed),
+                utp: p.utp.connected.load(Relaxed),
+                ..Default::default()
+            }));
+        }
         match self.live.as_mut() {
             Some(Live::Resolving(handle)) if handle.is_finished() => {
                 self.lookup = None;
@@ -488,9 +588,11 @@ impl Job {
                 return Ok(true);
             }
             Some(Live::Resolving(_)) => {
-                use std::sync::atomic::Ordering::Relaxed;
                 if let Some(p) = &self.lookup {
-                    let attempted = p.tried.load(Relaxed);
+                    let attempted = p
+                        .tried
+                        .load(Relaxed)
+                        .saturating_add(p.asked_again.load(Relaxed));
                     let answered = p.connected.load(Relaxed);
                     self.task.peers = Some(if attempted == 0 {
                         PeerPhase::Resolving
@@ -536,6 +638,17 @@ impl Job {
                     },
                 );
                 if let Some(live) = stats.live {
+                    let prior = match self.task.diagnostics {
+                        Some(TransferDiagnostics::Bt(d)) => d,
+                        _ => BtDiagnostics::default(),
+                    };
+                    let peers = &live.snapshot.peer_stats;
+                    self.task.diagnostics = Some(TransferDiagnostics::Bt(BtDiagnostics {
+                        connected: peers.live,
+                        connecting: peers.connecting,
+                        queued: peers.queued,
+                        ..prior
+                    }));
                     self.task.speed = (live.download_speed.mbps * 1048576.) as u64;
                     self.task.upload = (live.upload_speed.mbps * 1048576.) as u64;
                     self.task.connections = live.snapshot.peer_stats.live;
@@ -567,6 +680,9 @@ impl Job {
                     .context("缺少 BT 会话")?
                     .delete(handle.id().into(), false)
                     .await?;
+                if let Some(outputs) = &mut self.outputs {
+                    outputs.closed();
+                }
             }
             None => {}
         }
@@ -575,7 +691,9 @@ impl Job {
     }
 
     fn release_marker(&self) {
-        if let Some(folder) = &self.folder {
+        if let Some(folder) = &self.folder
+            && self.check_folder(folder).is_ok()
+        {
             metadata::release_marker(folder, &self.task.gid);
         }
     }
@@ -656,14 +774,75 @@ impl Queue {
                 job.set_status(Status::Waiting);
             }
         }
-        Ok(Self {
+        let mut queue = Self {
             capacity,
             root,
             jobs,
             settings,
             session: None,
             applied_limits: LimitsConfig::default(),
-        })
+        };
+        queue.restore_verified_timeouts();
+        Ok(queue)
+    }
+
+    // A verified info dictionary can become available after the failed lookup.
+    // Reconcile only an untouched metadata timeout. A recovered job must not
+    // start a transfer, claim the destination or displace another pending job.
+    fn restore_verified_timeouts(&mut self) {
+        if !self
+            .jobs
+            .iter()
+            .any(|job| job.task.error.starts_with(METADATA_TIMEOUT))
+            || detail::check_root(&self.root).is_err()
+        {
+            return;
+        }
+        let mut pending: HashSet<_> = self
+            .jobs
+            .iter()
+            .filter(|job| job.pending())
+            .map(|job| job.hash.clone())
+            .collect();
+        let mut changed = Vec::new();
+        for (index, job) in self.jobs.iter_mut().enumerate() {
+            if job.task.status != Status::Error
+                || !job.task.error.starts_with(METADATA_TIMEOUT)
+                || !job.task.source.starts_with("magnet:?")
+                || job.task.done != 0
+                || job.task.total != 0
+                || job.folder.is_some()
+                || pending.contains(&job.hash)
+            {
+                continue;
+            }
+            let Ok((_, meta)) = archived::checked(&cache(&self.root, &job.task.gid), &job.hash)
+            else {
+                continue;
+            };
+            if !matches!(crate::model::magnet_key(&job.task.source),
+                Some((hash, files)) if hash.as_string() == job.hash && files == job.files)
+            {
+                continue;
+            }
+            let Ok(total) = job.verified_size(&meta) else {
+                continue;
+            };
+            changed.push((index, job.task.clone(), job.restrict_trackers));
+            pending.insert(job.hash.clone());
+            job.restrict_trackers |= meta.restrict_trackers;
+            job.task.total = total;
+            job.task.path = job.directory.join(&meta.name);
+            job.task.name = meta.name;
+            job.task.error.clear();
+            job.set_status(Status::Paused);
+        }
+        if !changed.is_empty() && self.save().is_err() {
+            for (index, task, restricted) in changed {
+                self.jobs[index].task = task;
+                self.jobs[index].restrict_trackers = restricted;
+            }
+        }
     }
 
     fn save(&self) -> Result<()> {
@@ -741,6 +920,7 @@ impl Queue {
         let path = cache(&self.root, &job.task.gid);
         if !path.try_exists()?
             && let Some((bytes, meta)) = archived::find(&self.root, &job.hash, &self.jobs)
+                .or_else(|| preview::known(&self.root, &job.hash))
         {
             let (hash, _, files) = metadata::magnet(&job.task.source)?;
             ensure!(job.hash == hash && job.files == files, "磁力链接无效");
@@ -880,8 +1060,8 @@ impl Queue {
                 }
                 self.save()?;
                 for job in &removed {
-                    job.release_marker();
                     let _ = archived::retain(&self.root, job);
+                    job.release_marker();
                     let _ = fs::remove_file(cache(&self.root, &job.task.gid));
                 }
                 events.send(Event::Removed(
@@ -934,6 +1114,14 @@ impl Queue {
                         self.jobs[index].task = task;
                     }
                     events.send(Event::Error(format!("无法保存 BT 任务：{error:#}")))?;
+                }
+            }
+            Command::SetHttpLimit { .. } => {
+                events.send(Event::Error("BT 任务不支持 HTTP 连接上限".into()))?;
+            }
+            Command::SelectFiles { gid, files } => {
+                if let Err(error) = self.select_files(&gid, files).await {
+                    events.send(Event::Error(format!("无法更改 BT 文件选择：{error:#}")))?;
                 }
             }
             Command::Configure(settings) => {
@@ -1014,6 +1202,19 @@ impl Queue {
                 Ok(command) => self.apply(command, events).await?,
                 Err(RecvTimeoutError::Timeout) => {}
             }
+        }
+        // Do not trust an interrupted writer after a crash. On a clean exit,
+        // close and snapshot it just like a pause before resuming next time.
+        let mut changed = false;
+        for job in &mut self.jobs {
+            if matches!(job.live, Some(Live::Downloading(_))) {
+                job.stop(self.session.as_ref()).await?;
+                job.set_status(Status::Waiting);
+                changed = true;
+            }
+        }
+        if changed {
+            self.save()?;
         }
         Ok(())
     }

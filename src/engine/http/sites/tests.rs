@@ -15,6 +15,9 @@ use std::{
 };
 use tokio::sync::Semaphore;
 
+#[path = "limit_tests.rs"]
+mod http_limit_tests;
+
 fn rule(host: &str, concurrent: u32, connections: u32, limit: u64) -> Rule {
     Rule {
         host: host.into(),
@@ -88,7 +91,7 @@ async fn serve(
         server.release.acquire().await.expect("test gate").forget();
     }
     match path {
-        "/range" => {
+        "/range" | "/gated" => {
             let bounds = headers["range"]
                 .to_str()
                 .expect("range")
@@ -99,6 +102,9 @@ async fn serve(
             let end = b.parse::<usize>().expect("end") + 1;
             if end != 1 {
                 server.ranges.lock().expect("ranges").push((start, end));
+                if path == "/gated" {
+                    server.release.acquire().await.expect("range gate").forget();
+                }
             }
             (
                 StatusCode::PARTIAL_CONTENT,

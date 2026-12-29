@@ -1,7 +1,7 @@
 """Windows GPUI render cadence QA. No screen capture, global input or clipboard.
 
     cargo build --release --locked --features frame-trace
-    python -B qa/frame_qa.py target/release/peregrine-falcon.exe frames.csv [--ui-only]
+    python -B qa/frame_qa.py target/release/paperwing.exe frames.csv [--ui-only]
     python -B qa/frame_qa.py --analyze frames.csv
 
 Keep the test window in front. Use a new CSV filename for each run.
@@ -234,7 +234,7 @@ def drive(exe, trace, profile, origin):
             if owns(handle) and U.IsWindowVisible(handle):
                 title = c.create_unicode_buffer(256)
                 U.GetWindowTextW(handle, title, len(title))
-                if title.value == "Peregrine Falcon":
+                if title.value == "Paperwing":
                     found.append(handle)
                     return False
             return True

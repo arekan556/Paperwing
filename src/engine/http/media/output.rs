@@ -1,6 +1,6 @@
 //! A checkpoint describes only fully committed output. We re-read and hash
 //! that prefix before issuing further requests; a partial frame is never reused.
-use super::{BODY_LIMIT, Clip, transfer};
+use super::{BODY_LIMIT, transfer};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -25,12 +25,23 @@ pub(super) struct Checkpoint {
     next: usize,
     pub bytes: u64,
     digest: [u8; 32],
+    // End decode times are expressed in the respective track's own clock.
+    // Keep legacy single-track maps byte-for-byte compatible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ends: Option<[Option<u64>; 2]>,
 }
 
 impl Checkpoint {
     fn checksum(&self, digest: &Sha256) -> [u8; 32] {
+        let mut digest = digest.clone();
+        if let Some(ends) = self.ends {
+            digest.update(b"timed-fmp4-v1");
+            for end in ends {
+                digest.update([u8::from(end.is_some())]);
+                digest.update(end.unwrap_or(0).to_be_bytes());
+            }
+        }
         digest
-            .clone()
             .chain_update(self.identity)
             .chain_update(self.bytes.to_be_bytes())
             .chain_update((self.next as u64).to_be_bytes())
@@ -46,12 +57,13 @@ impl Checkpoint {
         }
         let map: Self = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
         let file = std::fs::symlink_metadata(part).ok()?;
+        let tracks = if map.ends.is_some() { 2 } else { 1 };
         (map.hls == 1
             && file.is_file()
             && map.bytes <= file.len()
-            && (1..=32768).contains(&map.next)
+            && (1..=32768 * tracks).contains(&map.next)
             && map.bytes >= map.next as u64
-            && map.bytes <= map.next as u64 * BODY_LIMIT as u64)
+            && map.bytes <= (map.next + tracks - 1) as u64 * BODY_LIMIT as u64)
             .then_some(map)
     }
 }
@@ -67,18 +79,19 @@ impl Writer {
     pub(super) async fn open(
         part: &Path,
         identity: [u8; 32],
-        clip: &Clip,
+        frames: usize,
+        timed: bool,
         stop: &mut watch::Receiver<bool>,
     ) -> Result<Self> {
         ensure!(
             tokio::fs::symlink_metadata(part).await?.is_file(),
-            "HLS 临时文件无效"
+            "媒体临时文件无效"
         );
         let mut file = File::options().read(true).write(true).open(part).await?;
         let mut hash = Sha256::new();
         let path = transfer::checkpoint(part);
-        if let Some(map) =
-            Checkpoint::load(part).filter(|m| m.identity == identity && m.next <= clip.items.len())
+        if let Some(map) = Checkpoint::load(part)
+            .filter(|m| m.identity == identity && m.next <= frames && m.ends.is_some() == timed)
         {
             let mut remaining = map.bytes;
             let mut data = vec![0; 256 * 1024];
@@ -118,6 +131,7 @@ impl Writer {
                 next: 0,
                 bytes: 0,
                 digest: [0; 32],
+                ends: timed.then_some([None; 2]),
             },
         })
     }
@@ -129,16 +143,25 @@ impl Writer {
         self.saved.bytes
     }
 
-    pub(super) async fn append(&mut self, bytes: &[u8]) -> Result<()> {
+    pub(super) fn ends(&self) -> Option<[Option<u64>; 2]> {
+        self.saved.ends
+    }
+
+    pub(super) async fn append(
+        &mut self,
+        bytes: &[u8],
+        ends: Option<[Option<u64>; 2]>,
+    ) -> Result<()> {
         self.file.write_all(bytes).await?;
         self.digest.update(bytes);
         self.saved.next += 1;
         self.saved.bytes += bytes.len() as u64;
+        self.saved.ends = ends;
         self.file.flush().await?;
         self.file.sync_data().await?;
         ensure!(
             self.file.metadata().await?.len() == self.saved.bytes,
-            "HLS 输出长度错误"
+            "媒体输出长度错误"
         );
         self.saved.digest = self.saved.checksum(&self.digest);
         let bytes = serde_json::to_vec(&self.saved)?;
@@ -146,7 +169,7 @@ impl Writer {
         tokio::task::spawn_blocking(move || -> Result<()> {
             use std::io::Write;
             let mut tmp =
-                tempfile::NamedTempFile::new_in(path.parent().context("无法定位 HLS 下载目录")?)?;
+                tempfile::NamedTempFile::new_in(path.parent().context("无法定位媒体下载目录")?)?;
             tmp.write_all(&bytes)?;
             tmp.as_file().sync_all()?;
             tmp.persist(path)?;

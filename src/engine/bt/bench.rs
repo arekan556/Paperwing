@@ -18,8 +18,9 @@ const PIECES: usize = 64;
 async fn authorized_magnet_disk_sample() -> Result<()> {
     use std::io::{Read, Seek, SeekFrom};
     let mode = std::env::var("PF_QA_DISK_SAMPLE")?;
-    ensure!(matches!(mode.as_str(), "1" | "preview"));
+    ensure!(matches!(mode.as_str(), "1" | "preview" | "cached"));
     let preview = mode == "preview";
+    let cached = mode == "cached";
     let source = std::env::var("PF_QA_PUBLIC_MAGNET")?;
     let expected: u64 = std::env::var("PF_QA_EXPECT_BYTES")?.parse()?;
     ensure!(expected >= 256 * 1024 * 1024);
@@ -53,6 +54,31 @@ async fn authorized_magnet_disk_sample() -> Result<()> {
         );
     }
     let mut job = Job::new(&bt, input, &[])?;
+    if cached {
+        // Replay a verified, offline recovery followed by the user's resume.
+        // No previous peer sockets or cached addresses are available.
+        let info = PathBuf::from(
+            std::env::var_os("PF_QA_CACHED_INFO").context("missing public metadata")?,
+        );
+        let (bytes, meta) = archived::checked(&info, &job.hash)?;
+        ensure!(!meta.restrict_trackers && meta.selected_size(None)? == expected);
+        ensure!(meta.selected_entries(None).count() == 1 && job.files.is_none());
+        job.set_status(Status::Error);
+        job.task.error = format!("{METADATA_TIMEOUT}180 秒）");
+        persist(&cache(&bt, &job.task.gid), &bytes)?;
+        let mut queue = Queue::load(bt.clone(), Settings::default())?;
+        queue.jobs.push(job);
+        queue.save()?;
+        drop(queue);
+        let mut restored = Queue::load(bt.clone(), Settings::default())?;
+        job = restored.jobs.pop().context("missing restored job")?;
+        ensure!(job.task.status == Status::Paused && job.task.total == expected);
+        ensure!(job.folder.is_none() && restored.session.is_none());
+        eprintln!(
+            "DISK recovered paused verified={expected} elapsed={:?}",
+            start.elapsed()
+        );
+    }
     let mut options = session_options(true);
     options.ratelimits.download_bps = NonZeroU32::new(1_048_576);
     ensure!(
@@ -62,8 +88,8 @@ async fn authorized_magnet_disk_sample() -> Result<()> {
     );
     let session = Session::new_with_opts(root.path().to_path_buf(), options).await?;
     let _stop = session.cancellation_token().clone().drop_guard();
-    let dictionary = if preview {
-        ensure!(job.task.total == expected && job.files == Some(vec![0]));
+    let dictionary = if preview || cached {
+        ensure!(job.task.total == expected && (cached || job.files == Some(vec![0])));
         let bytes = fs::read(cache(&bt, &job.task.gid))?;
         let raw = librqbit::torrent_from_bytes(&bytes)?;
         ensure!(!raw.info.data.private && raw.info_hash.as_string() == job.hash);
@@ -102,8 +128,11 @@ async fn authorized_magnet_disk_sample() -> Result<()> {
         job.live = Some(Live::Resolving(tokio::spawn(async move { Ok(info) })));
         dictionary
     };
-    let duration = if preview { 17 } else { 62 };
-    let target = if preview { 16 } else { 60 };
+    let (duration, target) = match mode.as_str() {
+        "preview" => (17, 16),
+        "cached" => (16, 6),
+        _ => (62, 60),
+    };
     let outcome = tokio::time::timeout(Duration::from_secs(duration), async {
         loop {
             job.poll(&bt, &session).await?;
@@ -176,12 +205,14 @@ async fn authorized_information_only_magnet() -> Result<()> {
     let root = tempfile::tempdir()?;
     let session = Session::new_with_opts(root.path().to_path_buf(), session_options(true)).await?;
     let start = Instant::now();
+    let counts = Arc::<MetadataProgress>::default();
     let future = session.add_torrent(
         AddTorrent::from_url(url),
         Some(AddTorrentOptions {
             list_only: true,
             disable_trackers: false,
             initial_peers: Some(vec![]),
+            metadata_progress: Some(counts.clone()),
             peer_opts: Some(librqbit::PeerConnectionOptions {
                 connect_timeout: Some(Duration::from_secs(4)),
                 read_write_timeout: Some(Duration::from_secs(6)),
@@ -190,7 +221,36 @@ async fn authorized_information_only_magnet() -> Result<()> {
             ..Default::default()
         }),
     );
-    let outcome = resolve_metadata(future, 120).await;
+    let lookup = resolve_metadata(future, 180);
+    tokio::pin!(lookup);
+    let outcome = loop {
+        use std::sync::atomic::Ordering::Relaxed;
+        let done = tokio::select! {
+            result = &mut lookup => Some(result),
+            _ = tokio::time::sleep(Duration::from_secs(15)) => None,
+        };
+        let failures: Vec<_> = librqbit::PeerFailure::ALL
+            .into_iter()
+            .map(|kind| (kind, counts.failed_for(kind)))
+            .filter(|(_, n)| *n > 0)
+            .collect();
+        eprintln!(
+            "LOOKUP elapsed={:?} trackers={:?} from_tracker={} from_dht={} tried={} handshake={} TCP={}/{} uTP={}/{} failures={failures:?}",
+            start.elapsed(),
+            counts.trackers(),
+            counts.from_trackers.load(Relaxed),
+            counts.from_dht.load(Relaxed),
+            counts.tried.load(Relaxed),
+            counts.connected.load(Relaxed),
+            counts.tcp.connected.load(Relaxed),
+            counts.tcp.tried.load(Relaxed),
+            counts.utp.connected.load(Relaxed),
+            counts.utp.tried.load(Relaxed)
+        );
+        if let Some(result) = done {
+            break result;
+        }
+    };
     let nodes = session
         .get_dht()
         .map(|dht| dht.responsive_nodes().len())
@@ -205,6 +265,13 @@ async fn authorized_information_only_magnet() -> Result<()> {
     let reply = outcome?;
     ensure!(reply.info_hash.as_string() == expected);
     let meta = Metadata::parse(&reply.torrent_bytes)?;
+    if let Some(path) = std::env::var_os("PF_QA_SAVE_PUBLIC_INFO") {
+        ensure!(!reply.info.info().private && meta.hash == expected);
+        let info = archived::info_only(&reply.torrent_bytes, &expected)?;
+        let mut file = fs::File::create_new(path)?;
+        file.write_all(&info)?;
+        file.sync_all()?;
+    }
     eprintln!(
         "PUBLIC BT verified_hash=true bytes={} peers_seen={}",
         meta.selected_size(None)?,

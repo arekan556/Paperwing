@@ -151,6 +151,10 @@ impl Session {
             !source.trim().contains(['\r', '\n']),
             "请只填写一个下载地址"
         );
+        let retry_current = source == updated.task.source
+            && (updated.task.done > 0
+                || updated.check_part().is_ok_and(|len| len > 0)
+                || transfer::checkpoint(&updated.part()).try_exists()?);
         let (request, ed2k) = validate_request(Submission {
             source,
             ..updated.request()
@@ -161,10 +165,10 @@ impl Session {
         );
         ensure!(
             !media::matches(&updated.task.source) && !media::matches(&request.source),
-            "暂不支持更换 HLS 下载地址"
+            "暂不支持更换 HLS 或 DASH 下载地址"
         );
         ensure!(
-            request.source != updated.task.source,
+            request.source != updated.task.source || retry_current,
             "新地址与当前地址相同"
         );
         self.check_destination(&request, gid)?;
@@ -172,7 +176,7 @@ impl Session {
         // nor its Content-Disposition may rename an existing download.
         updated.filename = Some(updated.task.name.clone());
         updated.task.source = request.source;
-        updated.task.status = Status::Paused;
+        updated.set_unpublished(Status::Paused);
         updated.task.error.clear();
         updated.task.speed = 0;
         updated.task.connections = 0;
@@ -227,12 +231,19 @@ impl Session {
             entry.refresh_checkpoint();
             entry.task.error.clear();
         }
-        self.entries[index].task.status = Status::Waiting;
+        self.entries[index].set_unpublished(Status::Waiting);
         Ok(())
     }
 }
 
 impl Entry {
+    /// Only a successful publish may attach an identity to this task.
+    pub fn set_unpublished(&mut self, status: Status) {
+        debug_assert_ne!(status, Status::Complete);
+        self.task.status = status;
+        self.task.output_stamp = None;
+    }
+
     fn pending(&self) -> bool {
         matches!(
             self.task.status,
@@ -316,6 +327,9 @@ impl Entry {
             "下载任务编号无效"
         );
         self.ed2k = ed2k;
+        if !super::HTTP_LIMITS.contains(&self.task.http_limit) {
+            self.task.http_limit = None;
+        }
         validate_filename(&self.task.name)?;
         ensure!(
             self.task.path == self.directory.join(&self.task.name)
@@ -333,6 +347,15 @@ impl Entry {
         self.task.speed = 0;
         self.task.connections = 0;
         self.task.upload = 0;
+        // Never reconstruct a missing identity from a name that may have
+        // been reused since the last run, even for a completed legacy task.
+        if let Some(stamp) = &self.task.output_stamp
+            && (self.task.status != Status::Complete
+                || self.task.done != self.task.total
+                || stamp.len() != self.task.done)
+        {
+            self.task.output_stamp = None;
+        }
         if let Some(link) = &self.ed2k {
             self.task.total = link.size;
             if self.task.status == Status::Complete {
@@ -349,7 +372,7 @@ impl Entry {
             } else {
                 self.refresh_checkpoint();
                 if self.task.status == Status::Active {
-                    self.task.status = Status::Waiting;
+                    self.set_unpublished(Status::Waiting);
                 }
             }
         }
@@ -359,9 +382,11 @@ impl Entry {
     pub fn fail(&mut self, err: anyhow::Error) {
         if self.ed2k.is_some() {
             self.refresh_checkpoint();
+            self.task.error = super::ed2k::failure_message(&err);
+        } else {
+            self.task.error = format!("{err:#}");
         }
-        self.task.status = Status::Error;
-        self.task.error = format!("{err:#}");
+        self.set_unpublished(Status::Error);
         self.task.speed = 0;
         self.task.connections = 0;
     }
@@ -399,7 +424,7 @@ fn validate_request(request: Submission) -> Result<(Submission, Option<FileLink>
         request.paused,
     )?;
     ensure!(parsed.len() == 1, "每个任务仅支持一个来源");
-    let mut item = parsed.remove(0);
+    let item = parsed.remove(0);
     if has_ed2k_scheme(&item.source) {
         let link = FileLink::parse(&item.source)?;
         return Ok((item, Some(link)));
@@ -408,9 +433,8 @@ fn validate_request(request: Submission) -> Result<(Submission, Option<FileLink>
         item.source.starts_with("https://") || item.source.starts_with("http://"),
         "此队列仅支持 HTTP、HTTPS 和电驴文件链接"
     );
-    if let Some(i) = item.source.find('#') {
-        item.source.truncate(i);
-    }
+    // parse_submissions already strips web anchors. A remaining fragment
+    // identifies a rendition and is rechecked against the fetched manifest.
     Ok((item, None))
 }
 
@@ -436,6 +460,66 @@ mod tests {
             source: ED2K.into(),
             ..request(dir)
         }
+    }
+
+    #[test]
+    fn legacy_completion_does_not_claim_the_current_file_at_its_path() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("queue.json");
+        let mut queue = Session::load(&path)?;
+        queue.admit(request(root.path()))?;
+        let entry = &mut queue.entries[0];
+        fs::remove_file(entry.part())?;
+        fs::write(&entry.task.path, b"new")?;
+        entry.task.status = Status::Complete;
+        entry.task.done = 3;
+        entry.task.total = 3;
+        queue.save(&path)?;
+        let data: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+        assert!(data["entries"][0]["task"].get("output_stamp").is_none());
+        let restored = Session::load(&path)?;
+        assert!(restored.entries[0].task.output_stamp.is_none());
+        assert_eq!(restored.entries[0].task.status, Status::Complete);
+        Ok(())
+    }
+
+    #[cfg(any(windows, unix))]
+    #[test]
+    fn unpublished_tasks_discard_stale_output_stamps_on_restore_and_retry() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("queue.json");
+        let mut queue = Session::load(&path)?;
+        queue.admit(request(root.path()))?;
+        let old = root.path().join("old");
+        fs::write(&old, b"old")?;
+        let stamp = crate::storage::output::capture(&old)?;
+        assert!(stamp.is_some());
+        for status in [
+            Status::Active,
+            Status::Waiting,
+            Status::Paused,
+            Status::Error,
+        ] {
+            queue.entries[0].task.status = status;
+            queue.entries[0].task.total = 3;
+            queue.entries[0].task.done = 3;
+            queue.entries[0].task.output_stamp = stamp.clone();
+            queue.save(&path)?;
+            let restored = Session::load(&path)?;
+            assert!(restored.entries[0].task.output_stamp.is_none());
+            if matches!(status, Status::Paused | Status::Error) {
+                queue.resume(0)?;
+                assert!(queue.entries[0].task.output_stamp.is_none());
+            }
+        }
+        let task = &mut queue.entries[0].task;
+        task.status = Status::Complete;
+        task.output_stamp = stamp;
+        task.total = 9;
+        task.done = 9;
+        queue.save(&path)?;
+        assert!(Session::load(&path)?.entries[0].task.output_stamp.is_none());
+        Ok(())
     }
 
     #[test]

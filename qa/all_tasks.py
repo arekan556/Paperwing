@@ -107,8 +107,17 @@ def exercise(app, origin):
     assert target.read_bytes() == SEG[:TINY]
     assert {path for path, _, _ in READS[len(requests):]} == {"/test/" + other}
     app.tab("trash")
-    delete_row(0, "permanent")  # b-paused.bin precedes c-other.bin.
-    app.expect_state({done: "complete", other: "removed"}, "permanent deletion affects one row")
+    # A tab change preserves the search. c-other.bin is the only visible row,
+    # even though b-paused.bin sorts ahead of it in the unfiltered Trash.
+    delete_row(0, "permanent")
+    app.expect_state({done: "complete", held: "removed"}, "only the filtered row was purged")
+    app.key(0x1B)  # Clear the query and recover the previously hidden row.
+    requests_before_restore = list(READS)
+    app.row_click("restore")
+    # Archiving stops the engine. Unfinished records are restored ready for
+    # a manual retry, without silently resuming a network transfer.
+    app.expect_state({done: "complete", held: "error"}, "unfiltered unfinished record can be retried")
+    assert READS == requests_before_restore
     assert target.read_bytes() == SEG[:TINY]
     print("PASS row icons, cancellation, archive, restore, permanent deletion and file retention")
 

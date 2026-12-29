@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "Peregrine Falcon",
+  "name": "Paperwing",
   "version": "1.0.0",
   "version_name": "1.0",
-  "description": "自动接管公开下载，在网页右侧显示可选资源，也能手动发送链接。授权后在本机运行，下载前由你确认。",
+  "description": "Send links to Paperwing, find files and media on a page, or hand off public downloads. Review each request in the desktop app.",
   "minimum_chrome_version": "106",
   "incognito": "not_allowed",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA2V2N4kuoy18DzpRXxbi690I43vAT6JMe+OXGBaXJcBEa90c5Mj5AYmwAIkBH099SYvpiqJ9nrvY3yMo5HYGU5T7QQlRAEqb3rUC278ybfhIffiamZW287rZkBVTkuT7WUqTpZ67u2EspFmBXOCQh59BG/02+vyMox8/QkxyJ0vxse7vfKfSCkCaeB8f6Dc+8JxSe/PdF59O9T+LWiSdhVHvO1J7dPiamNlNh40ziuKNtNxVIAji3ffDhLBcqUsuiJMC/fnhPW8ZycPiTWzHY17i/Q4y1+HsRE96PJClFipJrIB+6GPRb+pGdi9VR5RUkqTalESBV6kPEnPYWu1bYUQIDAQAB",
@@ -12,7 +12,7 @@
   "optional_host_permissions": ["https://*/*", "http://*/*"],
   "background": { "service_worker": "background.js", "type": "module" },
   "action": {
-    "default_title": "Peregrine Falcon",
+    "default_title": "Paperwing",
     "default_popup": "popup.html",
     "default_icon": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png" }
   },

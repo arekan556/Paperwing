@@ -28,6 +28,8 @@ use crate::{
 
 // Peregrine Falcon: two-pass Gaussian filtering of already drawn layers.
 mod gaussian;
+#[cfg(feature = "presentation-trace")]
+mod stats;
 pub(crate) const DISABLE_DIRECT_COMPOSITION: &str = "GPUI_DISABLE_DIRECT_COMPOSITION";
 const RENDER_TARGET_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
 // This configuration is used for MSAA rendering on paths only, and it's guaranteed to be supported by DirectX 11.
@@ -39,6 +41,8 @@ pub(crate) struct FontInfo {
 }
 
 pub(crate) struct DirectXRenderer {
+    #[cfg(feature = "presentation-trace")]
+    stats: Option<stats::Recorder>,
     gaussian: Option<gaussian::Gaussian>,
     hwnd: HWND,
     atlas: Arc<DirectXAtlas>,
@@ -159,6 +163,8 @@ impl DirectXRenderer {
         };
 
         Ok(DirectXRenderer {
+            #[cfg(feature = "presentation-trace")]
+            stats: stats::Recorder::from_env(),
             gaussian: gaussian::Gaussian::new(&devices.device).log_err(),
             hwnd,
             atlas,
@@ -206,7 +212,13 @@ impl DirectXRenderer {
 
     #[inline]
     fn present(&mut self) -> Result<()> {
+        #[cfg(feature = "presentation-trace")]
+        let begin = std::time::Instant::now();
         let result = unsafe { self.resources.swap_chain.Present(0, DXGI_PRESENT(0)) };
+        #[cfg(feature = "presentation-trace")]
+        if let Some(recorder) = &mut self.stats {
+            recorder.finish(begin, result.0, &self.resources);
+        }
         result.ok().context("Presenting swap chain failed")
     }
 
@@ -290,12 +302,20 @@ impl DirectXRenderer {
     }
 
     pub(crate) fn draw(&mut self, scene: &Scene) -> Result<()> {
+        #[cfg(feature = "presentation-trace")]
+        if let Some(recorder) = &mut self.stats {
+            recorder.begin(scene.paths.len());
+        }
         self.pre_draw()?;
         for batch in scene.batches() {
             match batch {
                 PrimitiveBatch::Shadows(shadows) => self.draw_shadows(shadows),
                 PrimitiveBatch::Quads(quads) => self.draw_backdrops_and_quads(quads),
                 PrimitiveBatch::Paths(paths) => {
+                    #[cfg(feature = "presentation-trace")]
+                    if let Some(recorder) = &mut self.stats {
+                        recorder.paths += 1;
+                    }
                     self.draw_paths_to_intermediate(paths)?;
                     self.draw_paths_from_intermediate(paths)
                 }
@@ -393,6 +413,10 @@ impl DirectXRenderer {
             }
             self.draw_quads(&quads[start..i])?;
             if let Some(pass) = &mut self.gaussian {
+                #[cfg(feature = "presentation-trace")]
+                if let Some(recorder) = &mut self.stats {
+                    recorder.blurs += 1;
+                }
                 if let Err(error) = pass.draw(&self.devices, &self.resources, quad) {
                     log::warn!("Disabling backdrop blur for this device: {error:#}");
                     self.gaussian = None;

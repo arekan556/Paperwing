@@ -1,7 +1,9 @@
+// Modified for Peregrine Falcon. See ../../../PEREGRINE.md.
 use std::{
+    collections::VecDeque,
     net::{IpAddr, SocketAddr},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, bail};
@@ -252,6 +254,9 @@ pub(crate) struct StreamConnector {
     bind_ip: Option<IpAddr>,
     utp_socket: Option<Arc<librqbit_utp::UtpSocketUdp>>,
     stats: ConnectStatsAtomic,
+    // Short-lived transport hints, scoped to this session, never persisted.
+    // A successful TCP connect does not imply a working BitTorrent handshake.
+    utp_first: parking_lot::Mutex<VecDeque<(SocketAddr, Instant)>>,
     ipv4_only: bool,
     /// [`crate::EncryptionPolicy`] of the peer connections made and accepted from now on.
     encryption: std::sync::atomic::AtomicU8,
@@ -280,6 +285,7 @@ impl StreamConnector {
             bind_device: config.bind_device,
             bind_ip: config.bind_ip,
             stats: Default::default(),
+            utp_first: Default::default(),
             ipv4_only: config.ipv4_only,
             encryption: Default::default(),
         })
@@ -350,6 +356,23 @@ impl StreamConnector {
         &self.stats
     }
 
+    pub(crate) fn note_handshake(&self, addr: SocketAddr, kind: ConnectionKind, success: bool) {
+        if self.utp_socket.is_none() || !self.enable_tcp || self.proxy_config.is_some() {
+            return;
+        }
+        let prefer_utp = match kind {
+            ConnectionKind::Tcp => !success,
+            ConnectionKind::Utp => success,
+            ConnectionKind::Socks => return,
+        };
+        let mut hints = self.utp_first.lock();
+        hints.retain(|(old, _)| *old != addr);
+        if prefer_utp {
+            hints.push_front((addr, Instant::now()));
+            hints.truncate(256);
+        }
+    }
+
     /// `on_step`: told each transport's try as it starts and ends.
     pub async fn connect(
         &self,
@@ -392,11 +415,28 @@ impl StreamConnector {
             ));
         }
 
-        // Try to connect over TCP first. If in 1 second we haven't connected, try uTP also (if configured).
-        // Whoever connects first wins.
+        // TCP normally gets a head start. If it accepted a previous connection
+        // but dropped the BT handshake, let uTP lead the existing retry instead.
+        // Never open an extra connection after a successful handshake.
+        let utp_first = self.utp_socket.is_some()
+            && self
+                .utp_first
+                .lock()
+                .iter()
+                .any(|(peer, seen)| *peer == addr && seen.elapsed() < Duration::from_secs(180));
+        let failed = tokio::sync::Notify::new();
+        let head_start = async || {
+            tokio::select! {
+                _ = failed.notified() => {}
+                _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+            }
+        };
         let tcp_connect = async {
             if !self.enable_tcp {
                 return Ok(None);
+            }
+            if utp_first {
+                head_start().await;
             }
             on_step(ConnectionKind::Tcp, ConnectStep::Tried);
             let conn = self.tcp_connect(addr).await.inspect_err(|e| {
@@ -407,21 +447,14 @@ impl StreamConnector {
             Ok::<_, librqbit_dualstack_sockets::Error>(Some(conn))
         };
 
-        let tcp_failed_notify = tokio::sync::Notify::new();
-
         let utp_connect = async {
             let sock = match self.utp_socket.as_ref() {
                 Some(sock) => sock,
                 None => return Ok(None),
             };
 
-            // Give TCP priority as it's more mature and simpler.
-            if self.enable_tcp {
-                // wait until either 1 second has passed or TCP failed.
-                tokio::select! {
-                    _ = tcp_failed_notify.notified() => {},
-                    _ = tokio::time::sleep(Duration::from_secs(1)) => {}
-                }
+            if self.enable_tcp && !utp_first {
+                head_start().await;
             }
 
             on_step(ConnectionKind::Utp, ConnectStep::Tried);
@@ -462,11 +495,11 @@ impl StreamConnector {
                         },
                         Ok(None) => {
                             tcp_err = Some(None);
-                            tcp_failed_notify.notify_waiters();
+                            failed.notify_one();
                         }
                         Err(e) => {
                             tcp_err = Some(Some(e));
-                            tcp_failed_notify.notify_waiters();
+                            failed.notify_one();
                         }
                     }
                 },
@@ -478,9 +511,11 @@ impl StreamConnector {
                         },
                         Ok(None) => {
                             utp_err = Some(None);
+                            failed.notify_one();
                         }
                         Err(e) => {
                             utp_err = Some(Some(e));
+                            failed.notify_one();
                         }
                     }
                 },

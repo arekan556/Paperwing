@@ -6,6 +6,8 @@ mod additions;
 mod admission_tests;
 mod preference_save;
 #[cfg(test)]
+mod recycle_tests;
+#[cfg(test)]
 mod transfer_tests;
 
 use crate::{
@@ -66,11 +68,19 @@ impl Catalog {
     }
 }
 
+/// An explicit submit (manual send or clipboard) survives cancellation of
+/// any automatic browser transfers merged into the same selected row.
+#[derive(Debug)]
+pub struct IncomingTask {
+    pub item: Submission,
+    pub receipts: Vec<String>,
+    pub independent: bool,
+}
+
 #[derive(Debug)]
 pub enum Request {
     Engine(Command),
-    ReceiveBatch(Vec<(Submission, Vec<String>)>),
-    Capture { receipt: String, item: Submission },
+    ReceiveBatch(Vec<IncomingTask>),
     Appearance(u8, bool),
     CloseChoice(bool),
     Preferences(Settings, u8, bool),
@@ -78,6 +88,7 @@ pub enum Request {
     Archive(Vec<String>),
     Restore(Vec<String>),
     Forget(Vec<String>),
+    Purge(Vec<String>),
 }
 
 pub enum Update {
@@ -92,8 +103,21 @@ pub enum Update {
     Added(usize),
     Removed(usize),
     Configured,
-    SourceChanged { gid: String, retained: bool },
-    SourceChangeFailed { gid: String, error: String },
+    SourceChanged {
+        gid: String,
+        retained: bool,
+    },
+    SourceConflict {
+        gid: String,
+        source: String,
+        reason: String,
+        done: u64,
+        total: Option<u64>,
+    },
+    SourceChangeFailed {
+        gid: String,
+        error: String,
+    },
     Edited(&'static str),
 }
 
@@ -113,13 +137,13 @@ enum PendingPreferences {
     Revert(String),
 }
 
-fn durable(mut write: impl FnMut() -> Result<()>) -> Result<()> {
+fn durable<T>(mut write: impl FnMut() -> Result<T>) -> Result<T> {
     // In particular, a transient busy database must not permanently drop the
     // only final snapshot of a completed download.
     let mut delay = Duration::from_millis(50);
     for _ in 0..3 {
         match write() {
-            Ok(()) => return Ok(()),
+            Ok(value) => return Ok(value),
             Err(error) if !error.is::<rusqlite::Error>() => return Err(error),
             Err(_) => {
                 thread::sleep(delay);
@@ -135,7 +159,8 @@ impl Journal {
         // Losing the window is a normal part of graceful shutdown.
         let _ = self.out.send(update);
     }
-    fn refresh(&self) {
+    fn refresh(&mut self) {
+        self.additions.progress.refresh(&self.profile, &self.store);
         self.notify(Update::Refresh(Catalog::from(&self.store)));
     }
     fn record(&mut self, event: Event, commands: Option<&Sender<Command>>) -> Result<()> {
@@ -165,6 +190,19 @@ impl Journal {
             Event::SourceChanged { gid, retained } => {
                 self.notify(Update::SourceChanged { gid, retained })
             }
+            Event::SourceConflict {
+                gid,
+                source,
+                reason,
+                done,
+                total,
+            } => self.notify(Update::SourceConflict {
+                gid,
+                source,
+                reason,
+                done,
+                total,
+            }),
             Event::SourceChangeFailed { gid, error } => {
                 self.notify(Update::SourceChangeFailed { gid, error })
             }
@@ -179,6 +217,33 @@ impl Journal {
             }
         }
         Ok(())
+    }
+
+    fn delete_recycled(&mut self, ids: &[String], with_files: bool) {
+        let result = if with_files {
+            // Never automatically repeat destructive filesystem work.
+            self.store.delete_recycled(&self.profile, ids, true)
+        } else {
+            durable(|| self.store.delete_recycled(&self.profile, ids, false))
+        };
+        self.refresh();
+        let notice = match result {
+            Ok(_) if !with_files => Update::Edited("已永久删除记录，下载文件已保留"),
+            Ok(0) => Update::Edited("已永久删除记录，没有需要删除的本地文件"),
+            Ok(_) => Update::Edited("已永久删除记录和本地文件"),
+            Err(error) => {
+                let message = if with_files {
+                    format!("{error:#}。记录已保留，可取消勾选后仅删除记录")
+                } else {
+                    format!("未能删除回收站记录：{error:#}")
+                };
+                self.notify(Update::Error(message));
+                // Error alone can also come from unrelated transfers. Settle
+                // this request without clearing selection or hiding the error.
+                Update::Removed(0)
+            }
+        };
+        self.notify(notice);
     }
 
     fn edit(&mut self, op: Request, commands: &Sender<Command>) -> Result<()> {
@@ -200,9 +265,6 @@ impl Journal {
         };
         let text = match op {
             Request::ReceiveBatch(items) => return self.submit_incoming(items, commands),
-            Request::Capture { receipt, item } => {
-                return self.submit_incoming(vec![(item, vec![receipt])], commands);
-            }
             Request::Engine(Command::Add(batch)) => return self.submit(batch, commands),
             Request::Engine(Command::Pause(ids) | Command::Resume(ids)) if ids.is_empty() => {
                 return Ok(());
@@ -259,9 +321,12 @@ impl Journal {
                 "已还原记录，未完成的任务可以重试"
             }
             Request::Forget(ids) => {
-                durable(|| self.store.forget(&ids))?;
-                crate::engine::bt::forget_archived(&self.profile, &ids);
-                "已永久删除记录，下载文件已保留"
+                self.delete_recycled(&ids, false);
+                return Ok(());
+            }
+            Request::Purge(ids) => {
+                self.delete_recycled(&ids, true);
+                return Ok(());
             }
             Request::Archive(ids) => {
                 let (live, history): (Vec<_>, Vec<_>) =
@@ -300,6 +365,7 @@ impl Journal {
             }
             if inbox_check.elapsed() >= Duration::from_millis(125) {
                 inbox_check = std::time::Instant::now();
+                self.additions.progress.tick(&self.profile, &self.store);
                 if self.profile.join("inbox").is_dir() {
                     // Deliver a burst together. Keep pause, exit and progress
                     // responsive even if many browser windows are sending at once.
@@ -337,7 +403,7 @@ pub fn run(
     let (output, events) = mpsc::channel();
     let inbox_root = root.clone();
     let engine = thread::Builder::new()
-        .name("peregrine-falcon-router".into())
+        .name("paperwing-router".into())
         .spawn(move || engine::run(root, settings, input, output))?;
     let mut journal = Journal {
         profile: inbox_root,

@@ -41,6 +41,12 @@ impl FrameClock {
         {
             sample.2 = true;
         }
+        self.after_input(window);
+    }
+
+    /// An input arriving after an idle interval starts a new sequence. Don't
+    /// retrospectively count the preceding idle time as a missed frame.
+    pub(super) fn after_input(&self, window: &Window) {
         if self.0.requested.replace(true) {
             return;
         }

@@ -296,18 +296,23 @@ impl PeerConnectionHandler for Handler {
         &self,
         extended_handshake: &ExtendedHandshake<ByteBuf>,
     ) -> anyhow::Result<()> {
-        // The pieces were asked for after the first one; another changes nothing.
+        if extended_handshake.m.ut_metadata == Some(0) {
+            anyhow::bail!("peer disabled ut_metadata");
+        }
+        // An update to the peer's extension map must not request pieces twice.
         if self.locked.read().is_some() {
             return Ok(());
         }
         let metadata_size = match extended_handshake.metadata_size {
             Some(0) => anyhow::bail!("peer gave a metadata_size of 0"),
             Some(metadata_size) => metadata_size,
-            None => anyhow::bail!("peer does not have metadata_size"),
+            // A later handshake may supply the missing field. Do not count
+            // partial announcements as progress or extend the idle deadline.
+            None => return Ok(()),
         };
 
-        if matches!(extended_handshake.m.ut_metadata, None | Some(0)) {
-            anyhow::bail!("peer does not support ut_metadata");
+        if extended_handshake.m.ut_metadata.is_none() {
+            return Ok(());
         }
 
         let mut inner = HandlerLocked::new(metadata_size)?;

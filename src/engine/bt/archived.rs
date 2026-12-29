@@ -1,4 +1,7 @@
 //! Reuse verified info dictionaries across submissions within one profile.
+mod outputs;
+pub(crate) use outputs::{purge_outputs, verify_outputs};
+
 use super::{Job, Metadata, cache, detail, metadata::MAX_META, persist};
 use anyhow::{Context, Result, ensure};
 use librqbit::torrent_from_bytes;
@@ -70,21 +73,34 @@ pub(super) fn find(root: &Path, hash: &str, jobs: &[Job]) -> Option<(Vec<u8>, Me
 pub(super) fn retain(root: &Path, job: &Job) -> Result<()> {
     ensure!(valid_gid(&job.task.gid));
     detail::check_root(root)?;
-    let (bytes, meta) = checked(&cache(root, &job.task.gid), &job.hash)?;
-    job.verified_size(&meta)?;
     let dir = root.join(DIRECTORY);
     if !dir.try_exists()? {
         fs::create_dir(&dir)?;
     }
     detail::check_root(&dir)?;
+    let cached = cache(root, &job.task.gid);
+    // Unresolved magnets need no metainfo to prove that no writer ran.
+    if job.folder.is_none() && job.outputs.is_none() && job.task.done == 0 {
+        outputs::retain(&dir, job, None)?;
+        if !cached.try_exists()? {
+            return Ok(());
+        }
+    }
+    let (bytes, meta) = checked(&cached, &job.hash)?;
+    job.verified_size(&meta)?;
     // Retain a privacy veto, never the previous tracker address.
-    let suffix = if meta.restrict_trackers || job.restrict_trackers {
-        ".restricted"
-    } else {
-        ""
-    };
-    let path = dir.join(format!("{}.{}{suffix}.torrent", meta.hash, job.task.gid));
-    persist(&path, &bytes)
+    let restricted = meta.restrict_trackers || job.restrict_trackers;
+    let path = dir.join(torrent_name(&meta.hash, &job.task.gid, restricted));
+    persist(&path, &bytes)?;
+    if job.folder.is_some() {
+        outputs::retain(&dir, job, Some((&meta, restricted)))?;
+    }
+    Ok(())
+}
+
+fn torrent_name(hash: &str, gid: &str, restricted: bool) -> String {
+    let suffix = if restricted { ".restricted" } else { "" };
+    format!("{hash}.{gid}{suffix}.torrent")
 }
 
 /// Called only after the history transaction commits. Never use a submitted
@@ -104,8 +120,10 @@ pub(crate) fn forget_archived(profile: &Path, gids: &[String]) {
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
-        if let Some((_, gid, _)) = name.to_str().and_then(filename)
-            && ids.contains(gid)
+        if let Some(gid) = name.to_str().and_then(|name| {
+            name.strip_suffix(outputs::SUFFIX)
+                .or_else(|| filename(name).map(|(_, gid, _)| gid))
+        }) && ids.contains(gid)
             && entry.file_type().is_ok_and(|kind| kind.is_file())
         {
             let _ = fs::remove_file(entry.path());

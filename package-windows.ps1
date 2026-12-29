@@ -1,7 +1,7 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-Build and package the standalone Peregrine Falcon executable for Windows x64.
+Build and package the standalone Paperwing executable for Windows x64.
 .EXAMPLE
 .\package-windows.ps1 -OutputDirectory .\dist
 .EXAMPLE
@@ -18,19 +18,38 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$destination = Join-Path $OutputDirectory 'PeregrineFalcon'
+# Both Cargo binaries inherit the same version resource. Only the desktop
+# application embeds this checkout's update key. This catches packaging mistakes,
+# while the release tool separately verifies signed artifacts and the key pair.
+function Test-PaperwingEmbeddedKey([IO.Stream]$Stream, [byte[]]$Key) {
+    if ($Key.Length -ne 32) { return $false }
+    # Latin-1 maps every byte to a distinct character for ordinal search on PS 5.1.
+    $encoding = [Text.Encoding]::GetEncoding(28591)
+    $needle = $encoding.GetString($Key)
+    $buffer = [byte[]]::new(1MB)
+    $tail = ''
+    $Stream.Position = 0
+    while (($count = $Stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+        $chunk = $tail + $encoding.GetString($buffer, 0, $count)
+        if ($chunk.IndexOf($needle, [StringComparison]::Ordinal) -ge 0) { return $true }
+        $tail = $chunk.Substring([Math]::Max(0, $chunk.Length - $Key.Length + 1))
+    }
+    return $false
+}
+
+$destination = Join-Path $OutputDirectory 'Paperwing'
 if (Test-Path -LiteralPath $destination) {
     throw "Choose a fresh output directory. The bundle already exists at $destination"
 }
 
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $PSScriptRoot 'target' }
 $configuration = if ($Profile -eq 'dev') { 'debug' } else { 'release' }
-$app = Join-Path $target "$configuration\peregrine-falcon.exe"
+$app = Join-Path $target "$configuration\paperwing.exe"
 $repo = $PSScriptRoot
+$manifest = Join-Path $PSScriptRoot 'Cargo.toml'
 
 if (-not $SkipBuild) {
-    $manifest = Join-Path $PSScriptRoot 'Cargo.toml'
-    & cargo build --locked --manifest-path $manifest --target-dir $target --profile $Profile --bin peregrine-falcon
+    & cargo build --locked --manifest-path $manifest --target-dir $target --profile $Profile --bin paperwing
     if ($LASTEXITCODE -ne 0) { throw "Cargo build failed with exit code $LASTEXITCODE." }
 }
 
@@ -45,12 +64,25 @@ try {
     if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) {
         throw "Expected a Windows x64 application at $app."
     }
+    $public = [IO.File]::ReadAllBytes((Join-Path $PSScriptRoot 'assets/update-key.bin'))
+    if (!(Test-PaperwingEmbeddedKey $reader.BaseStream $public)) {
+        throw "Expected the Paperwing desktop app built with the current public key at $app."
+    }
 } finally {
     $reader.Dispose()
 }
 
+# A prebuilt executable may be stale or just renamed. Check the PE resources
+# against the package that owns this checkout, including when using -SkipBuild.
+$package = [regex]::Match([IO.File]::ReadAllText($manifest), '(?ms)^\[package\]\s*(.*?)(?=^\[|\z)').Groups[1].Value
+$version = [regex]::Match($package, '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
+$info = [Diagnostics.FileVersionInfo]::GetVersionInfo((Get-Item -LiteralPath $app).FullName)
+if (!$version -or $info.ProductName -cne 'Paperwing' -or $info.OriginalFilename -cne 'Paperwing.exe' -or
+    $info.ProductVersion -cne $version) {
+    throw "Expected Paperwing $version. Rebuild the app from this checkout."
+}
 $files = [ordered]@{
-    'Peregrine Falcon.exe' = $app
+    'Paperwing.exe' = $app
     'LICENSE' = Join-Path $repo 'LICENSE'
     'PORTABLE.md' = Join-Path $PSScriptRoot 'PORTABLE.md'
 }
@@ -81,6 +113,8 @@ foreach ($name in $browserFiles) {
     }
     $files[$name] = $path
 }
+$extension = [IO.File]::ReadAllText($files['browser/extension/manifest.json']) | ConvertFrom-Json
+if ($extension.name -cne 'Paperwing') { throw 'Expected the Paperwing browser extension.' }
 $notices = Join-Path $PSScriptRoot 'THIRD-PARTY-NOTICES.txt'
 if(Test-Path -LiteralPath $notices){$files['THIRD-PARTY-NOTICES.txt']=$notices}
 $bundle = New-Item -ItemType Directory -Path $destination

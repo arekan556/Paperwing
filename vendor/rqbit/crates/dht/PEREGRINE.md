@@ -1,4 +1,4 @@
-# DHT changes for Peregrine Falcon
+# DHT changes for Paperwing
 
 This crate builds from the same librqbit 9.1.0 source as the rest of the vendored MDM engine. The [Apache 2.0 license](../../LICENSE) applies. Changes to `src/lib.rs`, `src/dht.rs` and `src/routing_table.rs` are marked in each file.
 

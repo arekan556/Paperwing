@@ -2,7 +2,8 @@
 //! rejections. A merged snapshot can be delayed while a transfer changes slots.
 //! Keep those two stages separate so overlapping requests cannot swap receipts.
 use super::{
-    Command, Incoming, Journal, Result, Sender, Status, Submission, Update, bridge, durable,
+    Command, Incoming, IncomingTask, Journal, Result, Sender, Status, Submission, Update, bridge,
+    durable,
 };
 use crate::file_rules;
 use std::{
@@ -12,6 +13,7 @@ use std::{
 
 #[derive(Default)]
 pub(super) struct Additions {
+    pub(super) progress: bridge::Progress,
     delivered: VecDeque<String>,
     sent: VecDeque<Admission>,
     acknowledged: Vec<Confirmation>,
@@ -78,10 +80,10 @@ struct Claim {
 }
 
 impl Claim {
-    fn accept(mut self) -> Result<()> {
+    fn accept(mut self) -> Result<String> {
         bridge::finish(&self.profile, &self.receipt, true)?;
         self.accepted = true;
-        Ok(())
+        Ok(std::mem::take(&mut self.receipt))
     }
 }
 
@@ -133,30 +135,39 @@ impl Journal {
 
     pub(super) fn submit_incoming(
         &mut self,
-        items: Vec<(Submission, Vec<String>)>,
+        items: Vec<IncomingTask>,
         commands: &Sender<Command>,
     ) -> Result<()> {
         let mut batch = Vec::with_capacity(items.len());
-        let mut receipts = HashMap::<String, Vec<String>>::new();
+        #[derive(Default)]
+        struct Origins {
+            independent: bool,
+            receipts: Vec<String>,
+        }
+        let mut origins = HashMap::<String, Origins>::new();
         let mut skipped = false;
-        for (item, ids) in items {
+        for IncomingTask {
+            item,
+            receipts,
+            independent,
+        } in items
+        {
             // A cancelled row must not reserve the same filename as a valid one.
-            if !ids.is_empty() && !ids.iter().any(|id| bridge::pending(&self.profile, id)) {
+            if !independent && !receipts.iter().any(|id| bridge::pending(&self.profile, id)) {
                 skipped = true;
                 continue;
             }
-            receipts
-                .entry(item.source.clone())
-                .or_insert_with(|| {
-                    batch.push(item);
-                    Vec::new()
-                })
-                .extend(ids);
+            let origin = origins.entry(item.source.clone()).or_insert_with(|| {
+                batch.push(item);
+                Origins::default()
+            });
+            origin.independent |= independent;
+            origin.receipts.extend(receipts);
         }
         let remember = match self.prepare_add(&mut batch) {
             Ok(remember) => remember,
             Err(error) => {
-                for id in receipts.into_values().flatten() {
+                for id in origins.into_values().flat_map(|row| row.receipts) {
                     if bridge::pending(&self.profile, &id) {
                         let _ = bridge::finish(&self.profile, &id, false);
                     }
@@ -168,12 +179,12 @@ impl Journal {
         let mut sources = HashMap::with_capacity(batch.len());
         batch.retain(|item| {
             // The browser may have cancelled while a remote path was checked.
-            // Only a successful claim for this exact source permits submission.
-            let ids = receipts.remove(&item.source).expect("incoming source");
-            let manual = ids.is_empty();
+            // Only automatic-only rows require a live source-bound claim.
+            let origin = origins.remove(&item.source).expect("incoming source");
             let mut claims = Vec::new();
-            for receipt in ids {
-                if bridge::claim_for(&self.profile, &receipt, &item.source).is_ok() {
+            for receipt in origin.receipts {
+                let origin = crate::model::variant_origin(&item.source);
+                if bridge::claim_for(&self.profile, &receipt, origin).is_ok() {
                     claims.push(Claim {
                         profile: self.profile.clone(),
                         receipt,
@@ -181,7 +192,7 @@ impl Journal {
                     });
                 }
             }
-            if !manual && claims.is_empty() {
+            if !origin.independent && claims.is_empty() {
                 skipped = true;
                 return false;
             }
@@ -328,7 +339,7 @@ impl Journal {
             .filter(|task| task.status != Status::Error && self.store.live(gid))
     }
 
-    fn confirm_incoming(&self, gids: Vec<String>, mut batch: IncomingBatch) {
+    fn confirm_incoming(&mut self, gids: Vec<String>, mut batch: IncomingBatch) {
         // Added contains only successful IDs. Resolve each ID against the
         // committed snapshot, never against the position of an input row.
         let mut count = 0;
@@ -345,9 +356,13 @@ impl Journal {
                 continue;
             }
             count += 1;
+            let created = task.created;
             for claim in claims {
-                if let Err(error) = claim.accept() {
-                    failed.get_or_insert(error);
+                match claim.accept() {
+                    Ok(receipt) => self.additions.progress.track(&gid, created, receipt),
+                    Err(error) => {
+                        failed.get_or_insert(error);
+                    }
                 }
             }
         }

@@ -31,6 +31,100 @@ fn answer(options: u32) -> Vec<u8> {
     hello
 }
 
+// Literal peer frames are independent of the writer under test. Capability
+// bits 8..11 of CT_EMULE_MISCOPTIONS1 select the REQUESTFILENAME trailer.
+fn answer_with_requests(version: u8) -> Vec<u8> {
+    let mut hello = vec![0x42; 16];
+    hello.extend([0, 0, 0, 0, 0x36, 0x12, 4, 0, 0, 0]);
+    hello.extend([0x83, 0xf9, 0, 0, 0, 0]); // no listening UDP ports
+    hello.extend([0x83, 0xfb, 0, 0, 2, 0xff]);
+    hello.extend([0x83, 0xfa, 0, version, 0x10, 0x10]);
+    hello.extend([0x83, 0xfe, 0x10, 0, 0, 0]);
+    hello.extend([0; 6]);
+    hello
+}
+
+#[test]
+fn outbound_hello_declares_its_real_transport_capabilities() -> Result<()> {
+    let bytes = hello([0x21; 16])?;
+    let mut tags = &bytes[23..];
+    let count = u32::from_le_bytes(take(&mut tags)?);
+    let mut found = Vec::new();
+    for _ in 0..count {
+        if let Some(tag) = read_tag_u64(&mut tags)? {
+            found.push(tag);
+        }
+    }
+    assert!(
+        found.contains(&(0xf9, 0)),
+        "no UDP or Kad port is available"
+    );
+    assert!(
+        found.contains(&(0xfa, 0x1010_4204)),
+        "extended requests v2 with source exchange v4 byte ordering"
+    );
+    assert!(
+        found.contains(&(0xfe, 0x410)),
+        "large files and source exchange v2, no crypt or Kad"
+    );
+    assert_eq!(tags, &[0; 6]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn filename_request_matches_negotiated_peer_version() -> Result<()> {
+    let link = link_for(b"one complete part");
+    for (version, extension) in [(0, &[][..]), (1, &[1, 0, 0][..]), (2, &[1, 0, 0, 0, 0][..])] {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let client = async {
+            let stream = TcpStream::connect(listener.local_addr()?).await?;
+            Peer::negotiate(stream, [0x21; 16], &link).await
+        };
+        let remote = async {
+            let (mut stream, _) = listener.accept().await?;
+            frame(&mut stream, EDONKEY, HELLO).await?;
+            send(
+                &mut stream,
+                EDONKEY,
+                HELLO_ANSWER,
+                &answer_with_requests(version),
+            )
+            .await?;
+            let request = frame(&mut stream, EDONKEY, REQUEST_FILENAME).await?;
+            assert_eq!(&request[..16], &link.hash);
+            assert_eq!(&request[16..], extension, "peer version {version}");
+            let mut name = link.hash.to_vec();
+            name.extend(b"\x01\0x");
+            send(&mut stream, EDONKEY, FILENAME_ANSWER, &name).await
+        };
+        let (peer, ()) = tokio::try_join!(client, remote)?;
+        assert!(peer.has_part(0));
+    }
+    Ok(())
+}
+
+#[test]
+fn filename_bitmap_uses_wire_part_count_and_never_offers_local_data() -> Result<()> {
+    let mut link = link_for(b"small");
+    for (size, count, bytes) in [
+        (PART_SIZE, 2u16, 1),
+        (PART_SIZE * 8 - 1, 8, 1),
+        (PART_SIZE * 8, 9, 2),
+        (7_005_589_504, 721, 91),
+    ] {
+        link.size = size;
+        assert_eq!(filename_request(&link, 0)?, link.hash);
+        let (version, _) = check_hello(&answer_with_requests(15), link.size)?;
+        assert_eq!(version, 2);
+        let request = filename_request(&link, version)?;
+        assert_eq!(&request[..16], &link.hash);
+        assert_eq!(&request[16..18], &count.to_le_bytes());
+        assert_eq!(request.len(), 18 + bytes + 2);
+        assert!(request[18..].iter().all(|&b| b == 0));
+    }
+    Ok(())
+}
+
 async fn frame(stream: &mut TcpStream, protocol: u8, opcode: u8) -> Result<Vec<u8>> {
     let packet = timeout(Duration::from_secs(5), recv(stream)).await??;
     assert_eq!((packet.protocol, packet.opcode), (protocol, opcode));

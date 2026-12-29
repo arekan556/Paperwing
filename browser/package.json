@@ -1,5 +1,5 @@
 {
-  "name": "peregrine-falcon-browser-tests",
+  "name": "paperwing-browser-tests",
   "private": true,
   "type": "module",
   "scripts": { "test": "node --test" }

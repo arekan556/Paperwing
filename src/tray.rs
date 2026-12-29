@@ -61,25 +61,27 @@ pub fn profile_id(path: &Path) -> usize {
 }
 
 pub fn wake_existing(key: usize) -> bool {
-    // A second launch should bring back the matching profile, including
-    // a window that is no longer represented on the taskbar.
-    unsafe {
-        let mut hwnd = null_mut();
-        loop {
-            hwnd = FindWindowExW(null_mut(), hwnd, std::ptr::null(), w!("Peregrine Falcon"));
-            if hwnd.is_null() {
-                return false;
-            }
-            if GetPropW(hwnd, PROFILE) as usize == key {
-                let mut pid = 0;
-                GetWindowThreadProcessId(hwnd, &mut pid);
-                if pid != 0 {
-                    AllowSetForegroundWindow(pid);
+    // The same profile lock can still be held by an older, hidden window.
+    for title in [w!("Paperwing"), w!("Peregrine Falcon")] {
+        unsafe {
+            let mut hwnd = null_mut();
+            loop {
+                hwnd = FindWindowExW(null_mut(), hwnd, std::ptr::null(), title);
+                if hwnd.is_null() {
+                    break;
                 }
-                return PostMessageW(hwnd, REVEAL, 0, 0) != 0;
+                if GetPropW(hwnd, PROFILE) as usize == key {
+                    let mut pid = 0;
+                    GetWindowThreadProcessId(hwnd, &mut pid);
+                    if pid != 0 {
+                        AllowSetForegroundWindow(pid);
+                    }
+                    return PostMessageW(hwnd, REVEAL, 0, 0) != 0;
+                }
             }
         }
     }
+    false
 }
 
 pub fn install(window: &Window, profile: usize, close_to_tray: bool) {
@@ -186,7 +188,7 @@ fn notification(hwnd: HWND, success: bool, count: usize) -> NOTIFYICONDATAW {
         uFlags: NIF_INFO,
         // The app's independent sound preference owns download feedback.
         dwInfoFlags: kind | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME,
-        szInfoTitle: tray_text("Peregrine Falcon"),
+        szInfoTitle: tray_text(crate::TITLE),
         szInfo: tray_text(&format!("{count} 个任务{outcome}")),
         ..identity(hwnd)
     }
@@ -225,7 +227,7 @@ fn ensure_icon(hwnd: HWND) -> bool {
         data.hIcon = icon;
         data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
         data.uCallbackMessage = TRAY;
-        data.szTip = tray_text("Peregrine Falcon · 单击打开，右键退出");
+        data.szTip = tray_text(&format!("{} · 单击打开，右键退出", crate::TITLE));
         if Shell_NotifyIconW(NIM_MODIFY, &data) != 0 {
             return true;
         }
@@ -294,7 +296,7 @@ fn menu(hwnd: HWND, position: WPARAM, modern: bool) {
         }
         AppendMenuW(popup, MF_STRING, OPEN as usize, w!("打开主窗口"));
         AppendMenuW(popup, MF_SEPARATOR, 0, std::ptr::null());
-        AppendMenuW(popup, MF_STRING, QUIT as usize, w!("退出 Peregrine Falcon"));
+        AppendMenuW(popup, MF_STRING, QUIT as usize, w!("退出 Paperwing"));
         SetMenuDefaultItem(popup, OPEN as u32, 0);
         SetForegroundWindow(hwnd);
         let choice = TrackPopupMenu(
@@ -428,7 +430,7 @@ mod tests {
             let id = (data.hWnd, data.uID, data.uFlags);
             let fields = (data.szInfoTitle, data.szInfo, data.dwInfoFlags);
             assert_eq!(id, (hwnd, ICON, NIF_INFO));
-            assert_eq!(fields.0, tray_text("Peregrine Falcon"));
+            assert_eq!(fields.0, tray_text("Paperwing"));
             assert_eq!(fields.1, tray_text(&format!("23 个任务{outcome}")));
             assert_eq!(fields.2, kind | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME);
         }

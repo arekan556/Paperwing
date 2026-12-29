@@ -3,6 +3,8 @@
 use super::{
     super::limiter::Limiter,
     PEER_LIMIT, Source,
+    queue::{Monitor, REASK},
+    sources_exchange,
     wire::{Packet, public_peer, read_tag_u64, recv, send, tag_string, tag_u32},
 };
 use crate::ed2k::{FileLink, PART_SIZE, root_matches};
@@ -15,6 +17,7 @@ use std::{
 };
 use tokio::{
     net::TcpStream,
+    sync::mpsc,
     time::{Instant, timeout, timeout_at},
 };
 
@@ -40,6 +43,7 @@ const SENDING_PART_64: u8 = 0xa2;
 const COMPRESSED_PART: u8 = 0x40;
 const COMPRESSED_PART_64: u8 = 0xa1;
 
+const EXTENDED_REQUESTS: u8 = 2;
 const LARGE_FILES: u32 = 1 << 4;
 const REQUIRE_CRYPT: u32 = 1 << 9;
 const LEGACY_MAX_SIZE: u64 = 4_290_048_000;
@@ -75,6 +79,10 @@ impl std::fmt::Display for Queued {
 
 impl std::error::Error for Queued {}
 
+#[derive(Debug, thiserror::Error)]
+#[error("电驴来源队列已满")]
+pub(super) struct QueueFull;
+
 pub(super) struct Peer {
     stream: Option<TcpStream>,
     hash: [u8; 16],
@@ -82,6 +90,36 @@ pub(super) struct Peer {
     status: Vec<u8>,
     hashes: Option<Vec<[u8; 16]>>,
     accepted: bool,
+    session: Session,
+    exchange_supported: bool,
+}
+
+#[derive(Default)]
+struct Session {
+    monitor: Option<Monitor>,
+    exchange: Option<(Source, mpsc::Sender<Vec<Source>>)>,
+}
+
+impl Session {
+    // Consume at most one answer to our own request. Bad optional hints
+    // cannot invalidate a grant or change the requested file.
+    fn receive_hints(&mut self, packet: &Packet, hash: &[u8; 16]) {
+        if matches!(packet.protocol, EMULE | PACKED)
+            && packet.opcode == sources_exchange::ANSWER
+            && let Some((source, replies)) = self.exchange.take()
+            && let Ok(peers) = sources_exchange::parse_answer(&packet.body, hash)
+        {
+            let batch = peers
+                .into_iter()
+                .map(|peer| {
+                    let mut hint = source;
+                    hint.peer = peer;
+                    hint
+                })
+                .collect();
+            let _ = replies.try_send(batch);
+        }
+    }
 }
 
 impl Peer {
@@ -107,9 +145,10 @@ impl Peer {
         let answer = expect(&mut stream, HELLO_ANSWER, &link.hash)
             .await
             .context(Negotiating::Hello)?;
-        check_hello(&answer, link.size)?;
+        let (extended_requests, exchange_supported) = check_hello(&answer, link.size)?;
 
-        send(&mut stream, EDONKEY, REQUEST_FILENAME, &link.hash)
+        let request = filename_request(link, extended_requests)?;
+        send(&mut stream, EDONKEY, REQUEST_FILENAME, &request)
             .await
             .context(Negotiating::Status)?;
         // A shared one-part file is complete. Legacy eDonkey peers may not
@@ -163,7 +202,24 @@ impl Peer {
             status,
             hashes,
             accepted: false,
+            session: Session::default(),
+            exchange_supported,
         })
+    }
+
+    pub(super) fn request_sources(
+        &mut self,
+        source: Source,
+        replies: &mpsc::Sender<Vec<Source>>,
+    ) -> bool {
+        if self.exchange_supported {
+            self.session.exchange = Some((source, replies.clone()));
+        }
+        self.exchange_supported
+    }
+
+    pub(super) fn observe(&mut self, monitor: Monitor) {
+        self.session.monitor = Some(monitor);
     }
 
     pub fn has_part(&self, index: usize) -> bool {
@@ -182,7 +238,7 @@ impl Peer {
             return Ok(());
         }
         let mut stream = self.stream.take().context("电驴来源连接已失效")?;
-        wait_for_slot(&mut stream, &self.hash, true).await?;
+        wait_for_slot(&mut stream, &self.hash, true, &mut self.session).await?;
         self.accepted = true;
         self.stream = Some(stream);
         Ok(())
@@ -201,7 +257,16 @@ impl Peer {
         let mut stream = self.stream.take().context("电驴来源连接已失效")?;
         let start = index as u64 * PART_SIZE;
         let end = self.size.min(start + PART_SIZE);
-        let bytes = download(&mut stream, &self.hash, start, end, limiter, received).await?;
+        let bytes = download(
+            &mut stream,
+            &self.hash,
+            start,
+            end,
+            limiter,
+            received,
+            &mut self.session,
+        )
+        .await?;
         self.stream = Some(stream);
         Ok(bytes)
     }
@@ -214,26 +279,35 @@ fn hello(identity: [u8; 16]) -> Result<Vec<u8>> {
     // server-local ID cannot be used for a callback after that logout.
     body.extend(0u32.to_le_bytes());
     body.extend(4662u16.to_le_bytes());
-    body.extend(5u32.to_le_bytes());
-    tag_string(&mut body, 0x01, "Peregrine Falcon")?;
+    body.extend(6u32.to_le_bytes());
+    tag_string(&mut body, 0x01, crate::TITLE)?;
     tag_u32(&mut body, 0x11, 0x3c);
+    tag_u32(&mut body, 0xf9, 0); // Neither Kad nor UDP is listening.
     tag_u32(&mut body, 0xfb, 0xff02_0000); // Other compatible client, 1.0.0.
-    // UTF-8, zlib v1, no viewing shares. No secure identity, Kad, or UDP.
-    tag_u32(&mut body, 0xfa, (1 << 28) | (1 << 20) | (1 << 2));
-    tag_u32(&mut body, 0xfe, LARGE_FILES);
+    // UTF-8, zlib v1, SX2 with v4 IDs, extended requests, no viewing shares.
+    let misc = (1 << 28)
+        | (1 << 20)
+        | sources_exchange::LEGACY_VERSION
+        | (u32::from(EXTENDED_REQUESTS) << 8)
+        | (1 << 2);
+    tag_u32(&mut body, 0xfa, misc);
+    tag_u32(&mut body, 0xfe, LARGE_FILES | sources_exchange::CAPABILITY);
     body.extend([0; 6]); // No current eD2k server.
     Ok(body)
 }
 
-fn check_hello(body: &[u8], size: u64) -> Result<()> {
+fn check_hello(body: &[u8], size: u64) -> Result<(u8, bool)> {
     // The answer omits HELLO's initial hash length. Skip hash, ID and port.
     let mut fields = body.get(22..).context("电驴握手信息不完整")?;
     let tags = u32::from_le_bytes(take(&mut fields)?);
     ensure!(tags <= 128, "电驴握手标签过多");
     let mut options = 0;
+    let mut misc = 0;
     for _ in 0..tags {
-        if let Some((0xfe, value)) = read_tag_u64(&mut fields)? {
-            options |= u32::try_from(value)?;
+        match read_tag_u64(&mut fields)? {
+            Some((0xfa, value)) => misc = u32::try_from(value)?,
+            Some((0xfe, value)) => options |= u32::try_from(value)?,
+            _ => (),
         }
     }
     // Server endpoint, optionally followed by a legacy client signature.
@@ -243,7 +317,27 @@ fn check_hello(body: &[u8], size: u64) -> Result<()> {
         size <= LEGACY_MAX_SIZE || options & LARGE_FILES != 0,
         "此电驴来源不支持大文件"
     );
-    Ok(())
+    let extended_requests = ((misc >> 8) & 0xf) as u8;
+    Ok((
+        extended_requests.min(EXTENDED_REQUESTS),
+        sources_exchange::supported(misc, options),
+    ))
+}
+
+fn filename_request(link: &FileLink, version: u8) -> Result<Vec<u8>> {
+    let mut request = link.hash.to_vec();
+    if version >= 1 {
+        // The eD2k wire count includes an empty trailing part at exact
+        // multiples. All availability bits stay clear: this client shares
+        // no parts, including those already verified locally.
+        let parts = u16::try_from(link.size / PART_SIZE + 1).context("电驴文件分块数超出范围")?;
+        request.extend(parts.to_le_bytes());
+        request.resize(request.len() + usize::from(parts).div_ceil(8), 0);
+    }
+    if version >= 2 {
+        request.extend(0u16.to_le_bytes()); // No independently confirmed complete sources.
+    }
+    Ok(request)
 }
 
 fn take<const N: usize>(input: &mut &[u8]) -> Result<[u8; N]> {
@@ -310,18 +404,33 @@ async fn expect(stream: &mut TcpStream, opcode: u8, hash: &[u8; 16]) -> Result<V
     bail!("电驴来源未返回请求的响应")
 }
 
-async fn wait_for_slot(stream: &mut TcpStream, hash: &[u8; 16], initial: bool) -> Result<()> {
+async fn wait_for_slot(
+    stream: &mut TcpStream,
+    hash: &[u8; 16],
+    initial: bool,
+    session: &mut Session,
+) -> Result<()> {
     let mut rank = None;
-    let result = timeout(QUEUE_WAIT, async {
-        // OUTOFPARTREQS already put us back in the uploader's queue.
-        if initial {
+    let start = Instant::now();
+    // OUTOFPARTREQS already put us back in the uploader's queue.
+    if initial {
+        timeout(QUEUE_WAIT, async {
             send(stream, EDONKEY, START_UPLOAD, hash).await?;
-        }
-        receive_grant(stream, hash, &mut rank).await
-    })
-    .await
-    .context("电驴来源上传队列等待超时")
-    .and_then(|response| response);
+            if session.exchange.is_some() {
+                send(
+                    stream,
+                    EMULE,
+                    sources_exchange::REQUEST,
+                    &sources_exchange::request(hash),
+                )
+                .await?;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await
+        .context("发送电驴上传请求超时")??;
+    }
+    let result = receive_grant(stream, hash, &mut rank, start, session).await;
     if let (Some(rank), Err(error)) = (rank, &result)
         && (error.is::<tokio::time::error::Elapsed>()
             || error.downcast_ref::<std::io::Error>().is_some_and(|io| {
@@ -347,14 +456,30 @@ async fn receive_grant(
     stream: &mut TcpStream,
     hash: &[u8; 16],
     rank: &mut Option<u32>,
+    start: Instant,
+    session: &mut Session,
 ) -> Result<()> {
     // A queue rank is informational. Never poll, re-ask or send any requests
     // for data until the uploader explicitly assigns a slot on this socket.
     for _ in 0..CONTROL_LIMIT {
-        let packet = control(stream, hash).await?;
+        let wait = if rank.is_some() && session.monitor.as_ref().is_some_and(|m| m.maintain) {
+            REASK
+        } else {
+            QUEUE_WAIT
+        };
+        let packet = timeout_at(start + wait, control(stream, hash))
+            .await
+            .context("电驴来源上传队列等待超时")??;
+        session.receive_hints(&packet, hash);
         let mut body = packet.body.as_slice();
         let position = match (packet.protocol, packet.opcode) {
-            (EDONKEY, ACCEPT_UPLOAD) if body.is_empty() => return Ok(()),
+            (EDONKEY, ACCEPT_UPLOAD) => {
+                ensure!(body.is_empty(), "电驴来源上传授权消息无效");
+                if let Some(monitor) = &session.monitor {
+                    monitor.update(None);
+                }
+                return Ok(());
+            }
             (EDONKEY, QUEUE_RANK) => match body.len() {
                 2 => u32::from(u16::from_le_bytes(take(&mut body)?)),
                 4 => u32::from_le_bytes(take(&mut body)?),
@@ -366,8 +491,13 @@ async fn receive_grant(
             }
             _ => continue,
         };
-        ensure!(position != 0, "电驴来源队列已满");
+        if position == 0 {
+            return Err(QueueFull.into());
+        }
         *rank = Some(position);
+        if let Some(monitor) = &session.monitor {
+            monitor.update(*rank);
+        }
     }
     bail!("电驴来源未接受下载请求")
 }
@@ -439,6 +569,7 @@ async fn download(
     end: u64,
     limiter: &Limiter,
     received: &AtomicU64,
+    session: &mut Session,
 ) -> Result<Vec<u8>> {
     let mut output = vec![0; (end - start) as usize];
     let mut pending: Pending = (start..end)
@@ -463,13 +594,17 @@ async fn download(
         let packet = timeout_at(deadline.min(idle), receive(stream, hash))
             .await
             .context("接收电驴分块超时")??;
+        session.receive_hints(&packet, hash);
         let (wide, compressed) = match (packet.protocol, packet.opcode) {
             (EDONKEY, OUT_OF_PART_REQS) => {
                 ensure!(packet.body.is_empty(), "电驴来源重新排队消息无效");
                 requeues += 1;
                 ensure!(requeues <= 2, "电驴来源反复收回上传位置");
+                if let Some(monitor) = &session.monitor {
+                    monitor.revoked();
+                }
                 requeue_missing(&mut active, &mut pending);
-                timeout_at(deadline, wait_for_slot(stream, hash, false))
+                timeout_at(deadline, wait_for_slot(stream, hash, false, session))
                     .await
                     .context("电驴来源重新排队超时")??;
                 idle = Instant::now() + IDLE_WAIT;

@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="260" viewBox="0 0 1440 936">
+  <defs>
+    <linearGradient id="sky" x1="0" y1=".05" x2="1" y2=".93">
+      <stop stop-color="#e6f4ff"/><stop offset=".23" stop-color="#b8d6fd"/>
+      <stop offset=".45" stop-color="#98c9ff"/><stop offset=".64" stop-color="#d8eaff"/>
+      <stop offset="1" stop-color="#869bff"/>
+    </linearGradient>
+    <radialGradient id="azur"><stop stop-color="#48a7f1"/><stop offset="1" stop-color="#5bb3f5" stop-opacity="0"/></radialGradient>
+    <radialGradient id="mist"><stop stop-color="#d2f2ff"/><stop offset="1" stop-color="#dbf5ff" stop-opacity="0"/></radialGradient>
+    <radialGradient id="lavender"><stop stop-color="#888dfc"/><stop offset="1" stop-color="#8093f7" stop-opacity="0"/></radialGradient>
+    <radialGradient id="air"><stop stop-color="#7cf7ff"/><stop offset="1" stop-color="#6defff" stop-opacity="0"/></radialGradient>
+    <linearGradient id="beam" x1="0" y1="0" x2="1" y2="1">
+      <stop offset=".28" stop-color="#e6fcff" stop-opacity="0"/><stop offset=".35" stop-color="#e6fcff" stop-opacity=".26"/>
+      <stop offset=".42" stop-color="#e6fcff" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="arc">
+      <stop offset=".91" stop-color="#b4eaff" stop-opacity="0"/>
+      <stop offset=".976" stop-color="#dcfaff" stop-opacity=".32"/>
+      <stop offset="1" stop-color="#d8faff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h1440v936H0z"/>
+  <ellipse fill="url(#azur)" cx="318" cy="898" rx="608" ry="398"/>
+  <ellipse fill="url(#mist)" cx="173" cy="524" rx="570" ry="395" opacity=".76"/>
+  <ellipse fill="url(#lavender)" cx="1480" cy="162" rx="736" ry="500" opacity=".66"/>
+  <ellipse fill="url(#azur)" cx="880" cy="-90" rx="645" ry="516" opacity=".65"/>
+  <ellipse fill="url(#mist)" cx="830" cy="644" rx="720" ry="551" opacity=".52"/>
+  <ellipse fill="url(#air)" cx="260" cy="676" rx="304" ry="98" opacity=".55"/>
+  <ellipse fill="url(#mist)" cx="0" cy="917" rx="251" ry="290" opacity=".44"/>
+  <ellipse fill="url(#arc)" cx="1300" cy="-88" rx="1490" ry="928" transform="rotate(9 1300 -88)"/>
+  <path fill="url(#beam)" d="M0 0h1440v936H0z"/>
+</svg>

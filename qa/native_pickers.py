@@ -1,4 +1,4 @@
-"""Exercise Win32 file pickers on a dedicated Peregrine profile.
+"""Exercise Win32 file pickers on a dedicated Paperwing profile.
 
 Only the test application's own modal windows receive messages. Never send
 global input, read the clipboard, or accept a file in the cancellation tests.

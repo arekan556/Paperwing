@@ -1,3 +1,8 @@
+#[cfg(all(windows, feature = "presentation-trace"))]
+std::thread_local! {
+    pub(crate) static FRESH_SCENE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 #[cfg(any(feature = "inspector", debug_assertions))]
 use crate::Inspector;
 use crate::{
@@ -1034,11 +1039,12 @@ impl Window {
                         .log_err();
                 }
 
-                // Keep presenting the current scene for 1 extra second since the
-                // last input to prevent the display from underclocking the refresh rate.
+                // Windows already drives animation through DXGI and DWM. A
+                // replay of the previous scene would repeat every blur, draw
+                // and resolve without changing a single pixel.
                 let needs_present = request_frame_options.require_presentation
                     || needs_present.get()
-                    || (active.get()
+                    || (!cfg!(windows) && active.get()
                         && last_input_timestamp.get().elapsed() < Duration::from_secs(1));
 
                 if invalidator.is_dirty() || request_frame_options.force_render {
@@ -2005,6 +2011,8 @@ impl Window {
 
     #[profiling::function]
     fn present(&self) {
+        #[cfg(all(windows, feature = "presentation-trace"))]
+        FRESH_SCENE.set(self.needs_present.get());
         self.platform_window.draw(&self.rendered_frame.scene);
         self.needs_present.set(false);
         profiling::finish_frame!();
@@ -2854,7 +2862,7 @@ impl Window {
         });
     }
 
-    /// Peregrine Falcon: blur only the portion of the window already drawn.
+    /// Blur only the portion of the window already drawn.
     /// Submit before foreground content. The sigma and corner radius are in
     /// logical pixels. Layout, clip masks and view opacity are respected.
     #[cfg(target_os = "windows")]
@@ -3155,6 +3163,31 @@ impl Window {
         frame_index: usize,
         grayscale: bool,
     ) -> Result<()> {
+        self.paint_image_at(bounds, corner_radii, data, frame_index, grayscale, true)
+    }
+
+    /// Paint a moving sprite without snapping its position to a device pixel.
+    /// Callers should provide a transparent gutter for linear filtering.
+    pub fn paint_image_subpixel(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        data: Arc<RenderImage>,
+        frame_index: usize,
+        grayscale: bool,
+    ) -> Result<()> {
+        self.paint_image_at(bounds, corner_radii, data, frame_index, grayscale, false)
+    }
+
+    fn paint_image_at(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        data: Arc<RenderImage>,
+        frame_index: usize,
+        grayscale: bool,
+        snap: bool,
+    ) -> Result<()> {
         self.invalidator.debug_assert_paint();
 
         let scale_factor = self.scale_factor();
@@ -3184,9 +3217,13 @@ impl Window {
             order: 0,
             pad: 0,
             grayscale,
-            bounds: bounds
-                .map_origin(|origin| origin.floor())
-                .map_size(|size| size.ceil()),
+            bounds: if snap {
+                bounds
+                    .map_origin(|origin| origin.floor())
+                    .map_size(|size| size.ceil())
+            } else {
+                bounds
+            },
             content_mask,
             corner_radii,
             tile,

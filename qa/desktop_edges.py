@@ -1,4 +1,4 @@
-"""Additional window-only regression checks for Peregrine Falcon.
+"""Additional window-only regression checks for Paperwing.
 
 Invoke this next to desktop_smoke.py and gui-test.ps1 with the executable
 path as the only argument. No keyboard, clipboard, or global mouse events.

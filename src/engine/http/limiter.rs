@@ -14,6 +14,8 @@ const BYTE: u128 = 1_000_000_000;
 const QUANTUM: Duration = Duration::from_millis(25);
 
 pub struct Limiter {
+    pub(super) origins: Arc<super::transfer::Origins>,
+    pub(super) connections: watch::Sender<Option<super::limits::Connections>>,
     global: Arc<Bucket>,
     site: watch::Sender<Option<Arc<Bucket>>>,
 }
@@ -167,6 +169,8 @@ impl Limiter {
         Self {
             global: Arc::new(Bucket::new(bytes_per_second)),
             site: watch::Sender::new(None),
+            origins: Arc::default(),
+            connections: watch::Sender::new(None),
         }
     }
 
@@ -174,7 +178,21 @@ impl Limiter {
         Arc::new(Self {
             global: self.global.clone(),
             site: watch::Sender::new(site),
+            origins: self.origins.clone(),
+            connections: watch::Sender::new(None),
         })
+    }
+
+    /// This channel belongs to one job, unlike the shared origin pool.
+    pub(super) fn bind_connections(&self, site: u32, task: Option<u32>) {
+        let next = Some(super::limits::Connections::new(site, task));
+        self.connections.send_if_modified(|current| {
+            if *current == next {
+                return false;
+            }
+            *current = next;
+            true
+        });
     }
 
     /// Reclassify a running job without restarting its network requests.

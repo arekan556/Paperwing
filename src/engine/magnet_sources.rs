@@ -3,15 +3,17 @@
 //! flag whenever metainfo is available and owns the public tracker preference.
 use url::form_urlencoded;
 
-// Checked against https://github.com/ngosang/trackerslist/blob/master/trackers_best.txt
-// on 2026-12-27. Keep a small offline list with both UDP and HTTPS transports.
+// Selected from ngosang/trackerslist (trackers_best and trackers_all_https).
+// Keep the pool bounded and useful even when UDP/DHT is unavailable.
 const PUBLIC: &[&str] = &[
     "udp://open.stealth.si:80/announce",
+    "udp://tracker.opentrackr.org:1337/announce",
     "udp://tracker.torrent.eu.org:451/announce",
     "udp://open.demonii.com:1337/announce",
-    "udp://open.tracker.cl:1337/announce",
-    "udp://tracker.qu.ax:6969/announce",
-    "udp://tracker-udp.gbitt.info:80/announce",
+    "https://t1.hloli.org/announce",
+    "https://tracker.pmman.tech/announce",
+    "https://tracker.nekomi.cn/announce",
+    "https://open.ftorrent.com/announce",
     "https://tracker.aburaya.live/announce",
     "https://track3r.site/announce",
 ];
@@ -20,7 +22,9 @@ const PUBLIC: &[&str] = &[
 // adding these to a job. An arbitrary public-looking domain may be a private
 // tracker even when no account key is visible. Never resolve it to find out.
 const OTHER_PUBLIC: &[&str] = &[
-    "udp://tracker.opentrackr.org:1337/announce",
+    "udp://open.tracker.cl:1337/announce",
+    "udp://tracker.qu.ax:6969/announce",
+    "udp://tracker-udp.gbitt.info:80/announce",
     "http://tracker.opentrackr.org:1337/announce",
     "udp://exodus.desync.com:6969/announce",
     "udp://tracker.theoks.net:6969/announce",
@@ -131,6 +135,27 @@ mod tests {
     }
 
     #[test]
+    fn the_public_pool_remains_useful_without_udp_and_respects_user_trackers() {
+        let added = extra_trackers(BARE);
+        assert!(added.iter().filter(|s| s.starts_with("https://")).count() >= 5);
+        assert!(added.iter().any(|s| s.starts_with("udp://")));
+        assert!(added.len() <= 10);
+        for tracker in [
+            "udp://tracker.opentrackr.org:1337/announce",
+            "https://t1.hloli.org/announce",
+            "https://tracker.nekomi.cn/announce",
+            "https://tracker.pmman.tech/announce",
+            "https://open.ftorrent.com/announce",
+        ] {
+            assert!(added.iter().any(|s| s == tracker), "{tracker}");
+            let source = format!("{BARE}&tr={tracker}");
+            assert_eq!(extra_trackers(&source).len(), PUBLIC.len() - 1);
+            assert_eq!(supplement(&source).matches(tracker).count(), 1);
+            unchanged(&format!("{source}?passkey=private"));
+        }
+    }
+
+    #[test]
     fn public_magnets_receive_a_bounded_unique_list_once() {
         assert!((6..=10).contains(&PUBLIC.len()));
         assert_eq!(PUBLIC.iter().collect::<HashSet<_>>().len(), PUBLIC.len());
@@ -143,7 +168,7 @@ mod tests {
             BARE.to_owned(),
             "magnet:?xt=urn:btih:ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".to_owned(),
             format!("{BARE}&xt=urn:btmh:1220{}&xl=42", "ab".repeat(32)),
-            format!("{BARE}&tr=udp://tracker.opentrackr.org:1337/announce"),
+            format!("{BARE}&tr=udp://tracker.qu.ax:6969/announce"),
             format!("{BARE}&tr=http://torrent.ubuntu.com:6969/announce"),
         ] {
             assert_eq!(extra_trackers(&source), PUBLIC);

@@ -1,4 +1,4 @@
-// Peregrine Falcon backdrop pass. Every input comes from this swap chain.
+// Paperwing backdrop pass. Every input comes from this swap chain.
 // Use otherwise unused resource slots to leave GPUI's own bindings intact.
 Texture2D<float4> source_image : register(t2);
 Texture2D<float4> original_image : register(t3);

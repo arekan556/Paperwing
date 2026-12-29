@@ -1,10 +1,11 @@
 //! Treat remote metainfo as untrusted even when fetched via a magnet link.
 use crate::model::validate_filename;
+use crate::storage::output::{self, Stamp};
 use anyhow::{Context, Result, ensure};
 use librqbit::{Magnet, sanitize_component, torrent_from_bytes};
 use std::{
     borrow::Cow,
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     fs::{self, File},
     io::{ErrorKind, Read},
     path::{Path, PathBuf},
@@ -24,6 +25,13 @@ struct Entry {
     path: PathBuf,
     len: u64,
     padding: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Existing {
+    pub allocated: u64,
+    pub length: u64,
+    pub missing: bool,
 }
 
 // rqbit can decode, truncate or substitute file names for the local disk.
@@ -83,17 +91,23 @@ pub(crate) fn magnet_selection(url: &url::Url) -> Result<Option<Vec<usize>>> {
 /// Save the confirmed wire indices in BEP 53 form. Keep existing parameters
 /// byte-for-byte, including tracker escapes. Never append a second selection.
 pub(crate) fn selected_source(source: &str, indices: &[usize]) -> Result<String> {
-    ensure!(
-        !indices.is_empty()
-            && indices.len() <= 4096
-            && indices.last().is_some_and(|n| *n <= 65535)
-            && indices.windows(2).all(|w| w[0] < w[1]),
-        "请选择 1 到 4096 个有效的种子文件"
-    );
+    source_with_selection(source, Some(indices))
+}
+
+pub(crate) fn source_with_selection(source: &str, selection: Option<&[usize]>) -> Result<String> {
     let (hash, _, current) = magnet(source)?;
-    if current.as_deref() == Some(indices) {
+    if current.as_deref() == selection {
         return Ok(source.to_owned());
     }
+    let indices = selection.unwrap_or_default();
+    ensure!(
+        selection.is_none()
+            || (!indices.is_empty()
+                && indices.len() <= 4096
+                && indices.last().is_some_and(|n| *n <= 65535)
+                && indices.windows(2).all(|w| w[0] < w[1])),
+        "请选择 1 到 4096 个有效的种子文件"
+    );
     let (base, fragment) = source.split_at(source.find('#').unwrap_or(source.len()));
     let raw = base.strip_prefix("magnet:?").context("磁力链接无效")?;
     let fields = raw
@@ -120,10 +134,14 @@ pub(crate) fn selected_source(source: &str, indices: &[usize]) -> Result<String>
             format!("{first}-{last}")
         });
     }
-    let selected = format!("magnet:?{fields}&so={}{fragment}", ranges.join(","));
+    let selected = if selection.is_some() {
+        format!("magnet:?{fields}&so={}{fragment}", ranges.join(","))
+    } else {
+        format!("magnet:?{fields}{fragment}")
+    };
     let (identity, _, parsed) = magnet(&selected)?;
     ensure!(
-        identity == hash && parsed.as_deref() == Some(indices),
+        identity == hash && parsed.as_deref() == selection,
         "磁力文件选择无效"
     );
     Ok(selected)
@@ -293,6 +311,19 @@ impl Metadata {
         self.paths.iter().map(|entry| entry.len).sum()
     }
 
+    pub(super) fn dropped_bytes(&self, before: Option<&[usize]>, after: Option<&[usize]>) -> u64 {
+        self.paths
+            .iter()
+            .enumerate()
+            .filter(|(id, entry)| {
+                !entry.padding
+                    && before.is_none_or(|ids| ids.binary_search(id).is_ok())
+                    && after.is_some_and(|ids| ids.binary_search(id).is_err())
+            })
+            .map(|(_, entry)| entry.len)
+            .sum()
+    }
+
     /// Convert UI row numbers to wire indices exactly once at admission.
     pub fn local_selection(&self, selected: Option<Vec<usize>>) -> Result<Option<Vec<usize>>> {
         let Some(mut files) = selected else {
@@ -338,6 +369,12 @@ impl Metadata {
         }
     }
 
+    pub(super) fn payload(&self, id: usize) -> Result<(&Path, u64)> {
+        let entry = self.paths.get(id).context("BT 输出文件编号无效")?;
+        ensure!(!entry.padding, "BT 输出清单包含填充文件");
+        Ok((&entry.path, entry.len))
+    }
+
     // Each transfer owns its directory. Never grant overwrite permission to
     // a pre-existing destination, even when a torrent has the same name.
     pub fn allocate(&self, directory: &Path, gid: &str) -> Result<PathBuf> {
@@ -373,10 +410,22 @@ impl Metadata {
     /// and unselected paths without even looking them up.
     pub fn check_resume(&self, folder: &Path, gid: &str, files: Option<&[usize]>) -> Result<u64> {
         check_owner(folder, gid)?;
-        let mut allocated = 0;
-        for (relative, len) in self.selected_entries(files) {
+        Ok(self.check_existing(folder, files, |_, _| Ok(()))?.allocated)
+    }
+
+    pub(super) fn check_existing(
+        &self,
+        folder: &Path,
+        files: Option<&[usize]>,
+        mut check: impl FnMut(usize, &Path) -> Result<()>,
+    ) -> Result<Existing> {
+        let mut existing = Existing::default();
+        for (id, entry) in self.paths.iter().enumerate() {
+            if entry.padding || files.is_some_and(|ids| ids.binary_search(&id).is_err()) {
+                continue;
+            }
             let mut path = folder.to_owned();
-            let mut components = relative.iter().peekable();
+            let mut components = entry.path.iter().peekable();
             while let Some(component) = components.next() {
                 path.push(component);
                 match fs::symlink_metadata(&path) {
@@ -384,26 +433,185 @@ impl Metadata {
                         ensure!(!linked(&meta), "下载目录含链接，已停止续传");
                         if components.peek().is_none() {
                             ensure!(
-                                meta.is_file() && meta.len() <= len,
+                                meta.is_file() && meta.len() <= entry.len,
                                 "原下载文件已更换，无法安全续传"
                             );
-                            allocated += crate::engine::disk::allocated(&path, &meta);
+                            check(id, &path)?;
+                            existing.length += meta.len();
+                            existing.allocated += crate::engine::disk::allocated(&path, &meta);
                         } else {
                             ensure!(meta.is_dir(), "原下载目录已更换，无法安全续传");
                         }
                     }
-                    Err(e) if e.kind() == ErrorKind::NotFound => break,
+                    Err(e) if e.kind() == ErrorKind::NotFound => {
+                        existing.missing = true;
+                        break;
+                    }
                     Err(e) => return Err(e.into()),
                 }
             }
         }
-        Ok(allocated)
+        Ok(existing)
     }
+}
+
+// A selection is a download request, never permission to overwrite an existing
+// path. Remember only identities actually opened by this job, including files
+// the user may deselect and later want to resume.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct Outputs {
+    directory: Identity,
+    pub files: BTreeMap<usize, Identity>,
+    // Only an exclusive creation can start a deletion proof. Older,
+    // marker-only resumes and interrupted writers have no stamp.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stamps: BTreeMap<usize, Stamp>,
+    #[serde(skip)]
+    writers: BTreeMap<usize, PathBuf>,
+}
+
+impl Outputs {
+    pub fn new(folder: &Path) -> Result<Self> {
+        Ok(Self {
+            directory: directory_identity(folder)?,
+            files: BTreeMap::new(),
+            stamps: BTreeMap::new(),
+            writers: BTreeMap::new(),
+        })
+    }
+
+    pub fn created(&mut self, id: usize, path: PathBuf, file: &File) -> Result<()> {
+        self.files.insert(id, identity(file)?);
+        self.stamps.remove(&id);
+        self.writers.insert(id, path);
+        Ok(())
+    }
+
+    // A pause permits the user to edit the same file in place. Resuming
+    // download still rechecks pieces, but cannot refresh a stale proof.
+    pub fn reopen(&mut self, id: usize, path: PathBuf, len: u64) -> Result<File> {
+        ensure!(
+            self.files.contains_key(&id),
+            "存在不属于此任务的同名文件，已停止续传"
+        );
+        let unchanged = self.stamps.get(&id).is_some_and(|expected| {
+            output::capture(&path).ok().flatten().as_ref() == Some(expected)
+        });
+        let (file, opened, identity) = open_regular(&path, true)?;
+        self.verify(id, identity)?;
+        ensure!(opened.len() <= len, "原下载文件已更换，无法安全续传");
+        self.stamps.remove(&id);
+        if unchanged {
+            self.writers.insert(id, path);
+        }
+        Ok(file)
+    }
+
+    // Capture last-write time only after rqbit has closed its write handles.
+    // Never re-stamp previously deselected files, or paths of unknown origin.
+    pub fn closed(&mut self) {
+        for (id, path) in std::mem::take(&mut self.writers) {
+            if let Ok(Some(stamp)) = output::capture(&path)
+                && self.files.get(&id) == Some(&Identity::from(&stamp))
+            {
+                self.stamps.insert(id, stamp);
+            }
+        }
+    }
+
+    pub fn check_folder(&self, folder: &Path) -> Result<()> {
+        ensure!(
+            self.directory == directory_identity(folder)?,
+            "原下载目录已更换，无法安全续传"
+        );
+        Ok(())
+    }
+
+    pub fn verify(&self, id: usize, identity: Identity) -> Result<()> {
+        ensure!(
+            self.files.get(&id) == Some(&identity),
+            "存在不属于此任务的同名文件，已停止续传"
+        );
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct Identity(u64, u64, u64);
+
+impl From<&Stamp> for Identity {
+    fn from(stamp: &Stamp) -> Self {
+        let (volume, index, created) = stamp.identity();
+        Self(volume, index, created)
+    }
+}
+
+fn directory_identity(path: &Path) -> Result<Identity> {
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        };
+        options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let entry = fs::symlink_metadata(path)?;
+    ensure!(entry.is_dir() && !linked(&entry), "种子目录无效或含链接");
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
+    ensure!(meta.is_dir() && !linked(&meta), "种子目录无效或含链接");
+    identity(&file)
+}
+
+pub(super) fn identity(file: &File) -> Result<Identity> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, GetFileInformationByHandle,
+        };
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: file owns the handle and info is a writable output buffer.
+        let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
+        ensure!(ok != 0, "无法确认 BT 文件身份");
+        ensure!(
+            info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0 || info.nNumberOfLinks == 1,
+            "BT 文件已被链接"
+        );
+        let combine = |hi: u32, lo: u32| u64::from(hi) << 32 | u64::from(lo);
+        Ok(Identity(
+            info.dwVolumeSerialNumber.into(),
+            combine(info.nFileIndexHigh, info.nFileIndexLow),
+            combine(
+                info.ftCreationTime.dwHighDateTime,
+                info.ftCreationTime.dwLowDateTime,
+            ),
+        ))
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = file.metadata()?;
+        ensure!(!linked(&meta), "BT 文件已被链接");
+        let created = meta
+            .created()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+        Ok(Identity(
+            meta.dev(),
+            meta.ino(),
+            created.map_or(0, |d| d.as_nanos() as u64),
+        ))
+    }
+    #[cfg(not(any(windows, unix)))]
+    anyhow::bail!("此平台不支持 BT 文件身份校验")
 }
 
 // Recheck existing payload and cache files on the opened handle. A hard link
 // can point outside the transfer folder even if the name itself is safe.
-pub(super) fn open_regular(path: &Path, write: bool) -> Result<(File, fs::Metadata)> {
+pub(super) fn open_regular(path: &Path, write: bool) -> Result<(File, fs::Metadata, Identity)> {
     let entry = fs::symlink_metadata(path)?;
     ensure!(entry.is_file() && !linked(&entry), "BT 文件无效");
     let mut options = File::options();
@@ -417,17 +625,6 @@ pub(super) fn open_regular(path: &Path, write: bool) -> Result<(File, fs::Metada
     let file = options.open(path)?;
     let opened = file.metadata()?;
     ensure!(opened.is_file() && !linked(&opened), "BT 文件无效");
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Storage::FileSystem::{
-            BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
-        };
-        let mut info = BY_HANDLE_FILE_INFORMATION::default();
-        // SAFETY: file owns the handle and info is a writable output buffer.
-        let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
-        ensure!(ok != 0 && info.nNumberOfLinks == 1, "BT 文件已被链接");
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -436,7 +633,8 @@ pub(super) fn open_regular(path: &Path, write: bool) -> Result<(File, fs::Metada
             "BT 文件已更换"
         );
     }
-    Ok((file, opened))
+    let id = identity(&file)?;
+    Ok((file, opened, id))
 }
 
 pub(super) fn linked(meta: &fs::Metadata) -> bool {

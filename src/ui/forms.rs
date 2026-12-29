@@ -4,6 +4,8 @@ mod incoming_view;
 mod magnet;
 mod torrent;
 
+pub(super) use torrent::Reselect;
+
 use super::*;
 use anyhow::Result;
 use gpui_component::input::InputEvent;
@@ -34,7 +36,14 @@ impl RenderOnce for FormInput {
             .text_color(rgb(INK))
             .text_size(px(13.))
             .px(px(11.))
-            .when_some(self.text_height, |input, height| input.h(px(height)))
+            .when_some(self.text_height, |input, height| {
+                // Leave room for whole lines between the two one-pixel borders.
+                // The editor remains scrollable and retains the complete link.
+                let line = 19.;
+                let rows = ((height - 2. - 8.) / line).floor().max(1.);
+                let inset = ((height - 2. - rows * line) * 0.5).max(0.);
+                input.h(px(height)).line_height(px(line)).py(px(inset))
+            })
             .when_some(self.unit, |input, unit| {
                 input.suffix(div().text_size(px(12.)).text_color(rgb(GRAY)).child(unit))
             })
@@ -65,6 +74,7 @@ pub(super) struct Form {
     fields: Fields,
     torrent: Option<torrent::Preview>,
     magnets: magnet::Picker,
+    media: Option<inspect::Choice>,
     pub(super) error: Option<String>,
     // A delayed acknowledgment can close only the dialog that submitted it.
     pub(super) pending: Option<usize>,
@@ -84,9 +94,37 @@ pub(super) fn expected_size(raw: &str) -> Option<u64> {
         return None;
     }
     let url = url::Url::parse(raw).ok()?;
+    // xl describes the whole torrent. Without resolved file sizes it cannot
+    // tell us how much space a subset requested via so will need.
+    if url.query_pairs().any(|(key, _)| key == "so") {
+        return None;
+    }
     let mut sizes = url.query_pairs().filter(|(k, _)| k == "xl");
     let value = sizes.next()?.1.parse::<u64>().ok()?;
     (value > 0 && sizes.next().is_none()).then_some(value)
+}
+
+fn space_hint(free: u64, sizes: impl IntoIterator<Item = Option<u64>>) -> (String, bool) {
+    let mut known = 0_u64;
+    let mut unknown = 0_usize;
+    for size in sizes {
+        match size {
+            Some(n) => known = known.saturating_add(n),
+            None => unknown += 1,
+        }
+    }
+    let short = known > free;
+    let text = if short {
+        let qualifier = if unknown == 0 { "" } else { "至少" };
+        format!("空间可能不足 · {qualifier}还差 {}", bytes(known - free))
+    } else if known == 0 {
+        format!("磁盘可用 {}", bytes(free))
+    } else if unknown > 0 {
+        format!("已知 {} · 另有 {unknown} 项大小未知", bytes(known))
+    } else {
+        format!("预计 {} · 可用 {}", bytes(known), bytes(free))
+    };
+    (text, short)
 }
 
 enum Fields {
@@ -176,6 +214,10 @@ impl Form {
                     *paused,
                 )?;
                 torrent::apply_selection(&mut tasks, self.torrent.as_ref())?;
+                if let Some(choice) = &self.media {
+                    anyhow::ensure!(tasks.len() == 1, "请在下载列表中逐项选择画质");
+                    choice.apply(&mut tasks[0])?;
+                }
                 Ok(Command::Add(tasks))
             }
             Fields::Preferences {
@@ -244,7 +286,7 @@ impl Desktop {
         offers.editing = true;
         offers.rows[0].selected = true;
         *from_capture = !offers.rows[0].receipts.is_empty();
-        let value = offers.rows[0].source.clone();
+        let value = crate::model::variant_origin(&offers.rows[0].source).to_owned();
         links.update(cx, |input, cx| input.set_value(value, window, cx));
         cx.focus_view(links, window);
         cx.notify();
@@ -285,7 +327,7 @@ impl Desktop {
         magnets.set_links(&text);
         let links = self.field(
             text,
-            "每行一个链接，支持 HTTP、HTTPS、磁力、eD2k、迅雷和 M3U8 点播",
+            "每行一个链接，支持 HTTP、HTTPS、磁力、eD2k、迅雷、HLS 和 DASH 点播",
             true,
             window,
             cx,
@@ -320,22 +362,41 @@ impl Desktop {
             if matches!(event, InputEvent::Change)
                 && matches!(this.form.as_ref().map(|f| &f.fields), Some(Fields::New { links, .. }) if links == field)
             {
-                let value=field.read(cx).value();
-                let pasted=value.len().saturating_sub(previous_len)>5;
-                previous_len=value.len();
-                if let Some(draft)=&this.capture && draft.editing && draft.rows.first().is_none_or(|row| row.source != value.trim()) {
+                let value = field.read(cx).value();
+                let pasted = value.len().saturating_sub(previous_len) > 5;
+                previous_len = value.len();
+                if let Some(draft) = &mut this.capture
+                    && draft.editing
+                    && draft.rows.first().is_none_or(|row| {
+                        crate::model::variant_origin(&row.source) != value.trim()
+                    })
+                {
                     // From here on this is a manual draft. Editing the URL
                     // must never cancel the original browser download.
+                    if let Some(form) = &mut this.form {
+                        form.media = draft.rows.first_mut().and_then(|row| row.choice.take());
+                    }
                     this.cancel_capture();
                     cx.notify();
                 }
-                if pasted && this.capture.is_none() && !this.busy && value.lines().filter(|l|!l.trim().is_empty()).count()>1
-                    && let Some(offers)=incoming::Offers::from_text(&value) {
-                    this.capture=Some(offers);
+                if pasted && this.capture.is_none() && !this.busy
+                    && value.lines().filter(|l| !l.trim().is_empty()).count() > 1
+                    && let Some(mut offers) = incoming::Offers::from_text(&value)
+                {
+                    if let Some(choice) = this.form.as_mut().and_then(|form| form.media.take()) {
+                        offers.retain_choice(choice);
+                    }
+                    this.capture = Some(offers);
                     this.focus.focus(window);
                     cx.notify();
                 }
                 if let Some(form) = &mut this.form {
+                    if form.media.as_ref().is_some_and(|choice| {
+                        !crate::model::normalize_source(value.trim())
+                            .is_ok_and(|url| choice.applies_to(&url))
+                    }) {
+                        form.media = None;
+                    }
                     form.magnets.set_links(&value);
                     form.expected_bytes = form.magnets.expected_size(&value);
                     cx.notify();
@@ -351,6 +412,7 @@ impl Desktop {
             from_capture: false,
             torrent: None,
             magnets,
+            media: None,
             fields: Fields::New {
                 links,
                 filename,
@@ -396,7 +458,7 @@ impl Desktop {
     }
 
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.prepare_appearance(cx);
+        self.prepare_appearance();
         self.prepare_options(window, cx);
         let settings = self.store.settings();
         let directory = self.field(
@@ -435,6 +497,7 @@ impl Desktop {
             fields,
             torrent: None,
             magnets: Default::default(),
+            media: None,
             error: None,
             pending: None,
         });
@@ -444,7 +507,8 @@ impl Desktop {
     fn request_for_form(&self, form: &Form, cx: &App) -> Result<Request> {
         if let (Some(a), Some(opts)) = (&self.appearance, &self.options) {
             let original = self.store.settings();
-            let extra = opts.values(cx)?;
+            let mut extra = opts.values(cx)?;
+            extra.effects = a.effects;
             let mut next = if form.unchanged_downloads(original, cx) {
                 original.clone()
             } else {
@@ -474,7 +538,8 @@ impl Desktop {
             if offers.editing {
                 anyhow::ensure!(
                     offers.rows.len() == 1
-                        && offers.rows[0].source == links.read(cx).value().trim(),
+                        && crate::model::variant_origin(&offers.rows[0].source)
+                            == links.read(cx).value().trim(),
                     "请重新确认下载链接"
                 );
             }
@@ -489,7 +554,7 @@ impl Desktop {
 
     pub(super) fn submit_form(&mut self, cx: &mut Context<Self>) {
         let Some(form) = &self.form else { return };
-        if self.busy || !self.online || form.magnets.active.is_some() {
+        if self.busy || !self.online || self.inspect.is_some() || form.magnets.active.is_some() {
             return;
         }
         let request = self.request_for_form(form, cx);
@@ -602,6 +667,20 @@ impl Desktop {
         let body = col().px(px(24.)).pb(px(18.));
         let magnets = form.magnets.has_links();
         let mixed = magnets && form.torrent.is_some();
+        let editing = self.capture.as_ref().and_then(|o| o.rows.first());
+        let choice = editing
+            .and_then(|o| o.choice.as_ref())
+            .or(form.media.as_ref());
+        let media = editing.is_some_and(|o| o.media)
+            || matches!(&form.fields, Fields::New { links, .. }
+                if crate::engine::http::is_media(links.read(cx).value().trim()));
+        let action = if choice.is_some() {
+            "更改画质"
+        } else if media {
+            "选择画质"
+        } else {
+            "解析"
+        };
         match &form.fields {
             Fields::New {
                 links,
@@ -615,12 +694,28 @@ impl Desktop {
                         .child(
                             row()
                                 .gap(px(8.))
-                                .child(field_label("下载链接").flex_1())
+                                .child(
+                                    row()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap(px(8.))
+                                        .child(field_label("下载链接").flex_shrink_0())
+                                        .when_some(choice, |d, c| {
+                                            d.child(
+                                                options::muted(c.summary.clone())
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate(),
+                                            )
+                                        }),
+                                )
                                 .when(
-                                    self.capture.is_none() && form.torrent.is_none() && !magnets,
+                                    (self.capture.is_none() || media)
+                                        && form.torrent.is_none()
+                                        && !magnets,
                                     |d| {
                                         d.child(
-                                            link_button("inspect-url", "search", "解析").on_click(
+                                            link_button("inspect-url", "search", action).on_click(
                                                 cx.listener(|this, _, w, cx| {
                                                     this.inspect_draft(w, cx)
                                                 }),
@@ -856,7 +951,7 @@ impl Desktop {
 
     pub(super) fn switch(&self, enabled: bool) -> impl IntoElement + use<> {
         let clock = self.clock.clone();
-        let allows_motion = self.motion.allowed;
+        let allows_motion = self.motion.allowed && self.effects().motion;
         canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
@@ -865,7 +960,7 @@ impl Desktop {
                         let target = enabled as u8 as f32;
                         let now = std::time::Instant::now();
                         let mut knob = old.unwrap_or_default();
-                        if old.is_none() || !allows_motion || !window.is_window_active() {
+                        if old.is_none() || !allows_motion || !motion::foreground(window) {
                             knob.jump(target);
                         }
                         knob.move_to(target, 170., now);
@@ -932,12 +1027,7 @@ impl Desktop {
         if let Fields::New { .. } = &form.fields
             && let Some(free) = form.free_space
         {
-            let short = form.expected_bytes.is_some_and(|size| size > free);
-            let text = match form.expected_bytes {
-                Some(size) if short => format!("空间可能不足 · 还差 {}", bytes(size - free)),
-                Some(size) => format!("预计 {} · 可用 {}", bytes(size), bytes(free)),
-                None => format!("磁盘可用 {}", bytes(free)),
-            };
+            let (text, short) = space_hint(free, [form.expected_bytes]);
             return div()
                 .flex_1()
                 .min_w_0()
@@ -1057,11 +1147,33 @@ mod tests {
     use super::settings_from_fields;
 
     #[test]
+    fn capacity_hint_distinguishes_unknown_files_and_handles_overflow() {
+        assert_eq!(
+            super::space_hint(10, [Some(5), Some(5)]),
+            ("预计 10 B · 可用 10 B".into(), false)
+        );
+        assert_eq!(
+            super::space_hint(10, [Some(5), Some(7), None]),
+            ("空间可能不足 · 至少还差 2 B".into(), true)
+        );
+        assert_eq!(
+            super::space_hint(10, [None, Some(7)]),
+            ("已知 7 B · 另有 1 项大小未知".into(), false)
+        );
+        assert_eq!(
+            super::space_hint(10, [None]),
+            ("磁盘可用 10 B".into(), false)
+        );
+        assert!(super::space_hint(10, [Some(u64::MAX), Some(1)]).1);
+    }
+
+    #[test]
     fn size_hint_is_limited_to_one_unambiguous_link() {
         let link = "ed2k://|file|test.iso|6557558784|6DBE9491E4C28661C858D40AFFD97814|/";
         let magnet = "magnet:?xt=urn:btih:636c524239ee237a751a42ebed9e17e0dd1bb584&xl=6557558784";
         assert_eq!(super::expected_size(link), Some(6_557_558_784));
         assert_eq!(super::expected_size(magnet), Some(6_557_558_784));
+        assert_eq!(super::expected_size(&format!("{magnet}&so=1")), None);
         assert_eq!(super::expected_size(&format!("{magnet}&xl=9")), None);
         assert_eq!(super::expected_size(&format!("{link}\n{magnet}")), None);
         assert_eq!(super::expected_size("https://example.com/file?xl=42"), None);

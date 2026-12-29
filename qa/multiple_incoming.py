@@ -51,7 +51,7 @@ class IncomingClient(Client):
             if U.IsWindowVisible(hwnd):
                 title = c.create_unicode_buffer(256)
                 U.GetWindowTextW(hwnd, title, len(title))
-                if title.value == "Peregrine Falcon":
+                if title.value == "Paperwing":
                     windows.append(hwnd)
             return True
 

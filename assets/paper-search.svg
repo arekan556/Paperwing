@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="104" height="104" viewBox="0 0 104 104">
+  <defs>
+    <linearGradient id="pfa-pocket" x1="0" y1="0" x2=".9" y2=".6">
+      <stop stop-color="#1395ff"/>
+      <stop offset=".48" stop-color="#004aff"/>
+      <stop offset="1" stop-color="#112dc8"/>
+    </linearGradient>
+    <linearGradient id="pfa-ice" x1=".2" y1="0" x2=".68" y2="1">
+      <stop stop-color="#cff1ff"/>
+      <stop offset=".32" stop-color="#8cccff"/>
+      <stop offset=".74" stop-color="#4da1ff"/>
+      <stop offset="1" stop-color="#1975ff"/>
+    </linearGradient>
+    <linearGradient id="pfa-blue" x1=".25" y1="0" x2=".75" y2="1">
+      <stop stop-color="#69bcff"/>
+      <stop offset=".4" stop-color="#2d8bff"/>
+      <stop offset=".87" stop-color="#065aff"/>
+      <stop offset="1" stop-color="#0a38da"/>
+    </linearGradient>
+    <linearGradient id="pfa-edge" x1=".15" y1=".1" x2="1" y2=".78">
+      <stop stop-color="#50b9ff"/>
+      <stop offset=".45" stop-color="#0f73fc"/>
+      <stop offset="1" stop-color="#002dc7"/>
+    </linearGradient>
+    <linearGradient id="pfa-glass" x1=".13" y1="0" x2=".81" y2=".96">
+      <stop stop-color="#f5feff" stop-opacity=".78"/>
+      <stop offset=".48" stop-color="#b0eaff" stop-opacity=".53"/>
+      <stop offset=".87" stop-color="#84c2ff" stop-opacity=".67"/>
+      <stop offset="1" stop-color="#4d9bff" stop-opacity=".82"/>
+    </linearGradient>
+    <linearGradient id="pfa-rim" x1=".2" y1=".15" x2=".87" y2=".88">
+      <stop stop-color="#c3eeff"/>
+      <stop offset=".39" stop-color="#6cbaff"/>
+      <stop offset=".77" stop-color="#2581ff"/>
+      <stop offset="1" stop-color="#0b53f7"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#pfa-pocket)" d="m56.8 66.6 10.4-10.2L81 70.1 71 80.3Z"/>
+  <path fill="url(#pfa-edge)" d="m65.3 80.9 1.8-6.4 9.5-9 5.8-.5 19.8 20.3-.4 6.2-10.6 10.4-6.3-.2Z"/>
+  <path fill="url(#pfa-ice)" d="m65.3 80.9 1.8-6.4 9.5-9 5.8-.5 19.8 20.3-17.3 16.4Z"/>
+  <path fill="url(#pfa-blue)" d="m71.6 77 10.8-12 19.8 20.3L91 96.2Z"/>
+  <path fill="#123dd1" d="m84.9 101.7 17.3-16.4-.4 6.2-10.6 10.4Z"/>
+  <path fill="none" stroke="#f5ffff" stroke-width="1.55" d="m65.3 80.9 1.8-6.4 9.5-9 5.8-.5 19.8 20.3M71.6 77 91 96.2"/>
+  <circle cx="41.2" cy="42.4" r="31.2" fill="url(#pfa-glass)"/>
+  <path fill="#f5ffff" opacity=".33" d="M12.8 43.1a28.6 28.6 0 0 1 51.8-17.8Z"/>
+  <circle cx="41.4" cy="42.8" r="33.1" fill="none" stroke="url(#pfa-edge)" stroke-width="12.4"/>
+  <circle cx="40.6" cy="39.8" r="32.9" fill="none" stroke="url(#pfa-rim)" stroke-width="11.2"/>
+  <path fill="none" stroke="#f8ffff" stroke-width="1.7" d="M5 54.5a38.5 38.5 0 1 1 73.9-19"/>
+  <path fill="none" stroke="#e8fcff" stroke-opacity=".87" stroke-width="1.45" d="M15.3 50.1a27.3 27.3 0 0 0 49.8 1.7"/>
+  <path fill="none" stroke="#fcffff" stroke-width="3.35" stroke-linecap="round" d="M21.1 35.6a21.9 21.9 0 0 1 14.6-14.3"/>
+</svg>

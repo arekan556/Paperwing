@@ -51,9 +51,13 @@ fn token(path: &Path) -> Option<&str> {
 }
 
 fn root_of_app(exe: &Path) -> Result<&Path> {
+    #[cfg(windows)]
+    let valid = crate::system::same_executable(exe, &exe.with_file_name(image::APP));
+    #[cfg(not(windows))]
+    let valid = exe.file_name().is_some_and(|name| name == image::APP);
     ensure!(
-        exe.is_absolute() && exe.file_name().is_some_and(|name| name == image::APP),
-        "请在完整解压的 Peregrine Falcon 便携版目录内安装更新"
+        exe.is_absolute() && valid,
+        "请在完整解压的 Paperwing 便携版目录内安装更新"
     );
     exe.parent().context("找不到程序目录")
 }
@@ -339,7 +343,7 @@ fn helper_dir(exe: &Path, handoff: &str) -> Result<PathBuf> {
         exe.is_absolute()
             && exe.file_name().is_some_and(|name| name == HELPER)
             && token(dir) == Some(handoff),
-        "请从 Peregrine Falcon 的软件更新页面启动更新"
+        "请从 Paperwing 的软件更新页面启动更新"
     );
     image::check_parents(exe)?;
     Ok(dir.to_owned())

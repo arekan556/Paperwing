@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { visibleMedia } from "../extension/common.js";
+import { signal } from "../extension/observer.js";
 
 const cdn = "https://cdn.example.org/";
 const node = (tagName, fields = {}) => ({
@@ -96,7 +97,7 @@ test("a named plain-text subtitle remains downloadable while plain-text errors a
   const url = cdn + "download?filename=movie.srt";
   const error = cdn + "setup.exe";
   assert.deepEqual(scan([response(url, "text/plain; charset=utf-8"), response(error, "text/plain")],
-    [anchor(error)]), [{ url, kind: "subtitle" }]);
+    [anchor(error)]), [{ url, kind: "subtitle", filename: "movie.srt" }]);
 });
 
 test("matching complete Timing data fills missing headers but does not supply a stale or partial size", () => {
@@ -134,6 +135,49 @@ test("only literal .m3u8 paths are HLS candidates and a playlist has no movie si
   assert.deepEqual(rows, [{ url: playlist, kind: "video" }]);
   assert.deepEqual(scan([], [anchor(rejected[2]), anchor(rejected[3])]), []);
   assert.deepEqual(scan([], [node("VIDEO", { src: rejected[0] })], [timing(rejected[0], mime)]), []);
+});
+
+test("first cross-origin failures veto named files, including installers, documents and file selectors", () => {
+  for (const name of ["title.docx", "sheet.xlsx", "image.img", "app.msixbundle", "note.dfxp",
+    "app.%78apk", "get?file=manual.pdf", "get?FILENAME=files.zip", "get?download=sample.iso"]) {
+    const url = cdn + name;
+    const observed = (statusCode, value) => signal({
+      tabId: 1, frameId: 0, documentId: "active", initiator: "https://example.org", method: "GET",
+      url, statusCode, responseHeaders: [{ name: "Content-Type", value }]
+    });
+    const opaque = timing(url, "", 0, 0);
+    const good = observed(200, "application/octet-stream");
+    for (const bad of [observed(404, ""), observed(200, "text/html"), observed(200, "application/json")]) {
+      assert.ok(bad, name);
+      assert.deepEqual(scan([bad], [anchor(url)], [opaque]), [], name);
+      assert.deepEqual(scan([bad, good], [anchor(url)], [opaque]).map(row => row.url), [url], name);
+    }
+  }
+});
+
+test("segment words in ordinary file names do not hide documents or archives", () => {
+  const ordinary = ["project-init.zip", "init-scripts.zip", "manual_part1.pdf", "part1.rar",
+    "work-part01.rar", "lecture-part1.epub", "updates/chunks/archive.zip", "docs%2Dsegment1.xlsx",
+    "get?file=chapter-part01.pdf"].map(name => cdn + name);
+  const blocked = ["part1.mp4", "init.webm", "music/chunks/song.mp3", "movie.part01.mp4",
+    "fragment-07.m4s", "chunks/1", "private/part1.rar", "drm/manual_part1.pdf", "project-init.zip.exe",
+    "qmsoft/part1.exe", "segment99", "get?filename=part1.mp4", "archive.part"].map(name => cdn + name);
+  const anchors = [...ordinary, ...blocked].map(anchor);
+  assert.deepEqual(scan([], anchors).map(row => row.url), ordinary);
+  assert.deepEqual(scan(blocked.map(url => response(url, "video/mp4"))), []);
+  assert.deepEqual(scan(ordinary.map(url => response(url, "text/html")), anchors), []);
+});
+
+test("the picker ignores launchers and deceptive names but keeps archive volumes", () => {
+  const blocked = ["qmsoft/loader/install.exe", "qmsoft.exe", "qqpcdownload_softid_123.exe",
+    "invoice.pdf.exe", "setup.zip%20(1).exe", "archive%E2%80%AEpdf.exe", "get?file=book.pdf.exe",
+    "video/part003.mp4", "clip.part", "download.7z.000", "app.zip.01", "part007.aac"];
+  const allowed = ["app.part01.rar", "docs.7z.001", "docs.ZIP.002", "setup.v2.exe", "readme.tar.gz"];
+  const launchers = blocked.slice(0, 7).map(name => "thunder://" + Buffer.from("AA" + cdn + name + "ZZ").toString("base64"));
+  const names = [...blocked, ...allowed].map(name => cdn + name);
+  const nodes = [...names, ...launchers].map(anchor);
+  assert.deepEqual(scan([], nodes).map(row => row.url), allowed.map(name => cdn + name));
+  assert.deepEqual(scan(blocked.slice(0, 7).map(n => response(cdn + n, "application/x-msdownload"))), []);
 });
 
 test("failed and non-file responses veto matching DOM and Timing entries until a successful retry", () => {

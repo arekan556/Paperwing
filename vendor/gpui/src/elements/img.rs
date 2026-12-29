@@ -127,6 +127,7 @@ where
 /// The style of an image element.
 pub struct ImageStyle {
     grayscale: bool,
+    subpixel_offset: Option<crate::Point<Pixels>>,
     object_fit: ObjectFit,
     loading: Option<Box<dyn Fn() -> AnyElement>>,
     fallback: Option<Box<dyn Fn() -> AnyElement>>,
@@ -136,6 +137,7 @@ impl Default for ImageStyle {
     fn default() -> Self {
         Self {
             grayscale: false,
+            subpixel_offset: None,
             object_fit: ObjectFit::Contain,
             loading: None,
             fallback: None,
@@ -147,6 +149,13 @@ impl Default for ImageStyle {
 pub trait StyledImage: Sized {
     /// Get a mutable [ImageStyle] from the element.
     fn image_style(&mut self) -> &mut ImageStyle;
+
+    /// Move the painted image by a fractional offset without moving its layout
+    /// or hitbox. Ordinary images still snap to the device pixel grid.
+    fn subpixel_offset(mut self, offset: crate::Point<Pixels>) -> Self {
+        self.image_style().subpixel_offset = Some(offset);
+        self
+    }
 
     /// Set the image to be displayed in grayscale.
     fn grayscale(mut self, grayscale: bool) -> Self {
@@ -464,7 +473,7 @@ impl Element for Img {
                     window,
                     cx,
                 ) {
-                    let new_bounds = self
+                    let mut new_bounds = self
                         .style
                         .object_fit
                         .get_bounds(bounds, data.size(layout_state.frame_index));
@@ -472,15 +481,21 @@ impl Element for Img {
                         .corner_radii
                         .to_pixels(window.rem_size())
                         .clamp_radii_for_quad_size(new_bounds.size);
-                    window
-                        .paint_image(
-                            new_bounds,
-                            corner_radii,
-                            data,
-                            layout_state.frame_index,
-                            self.style.grayscale,
-                        )
-                        .log_err();
+                    let paint = if let Some(offset) = self.style.subpixel_offset {
+                        new_bounds.origin += offset;
+                        Window::paint_image_subpixel
+                    } else {
+                        Window::paint_image
+                    };
+                    paint(
+                        window,
+                        new_bounds,
+                        corner_radii,
+                        data,
+                        layout_state.frame_index,
+                        self.style.grayscale,
+                    )
+                    .log_err();
                 } else if let Some(replacement) = &mut layout_state.replacement {
                     replacement.paint(window, cx);
                 }

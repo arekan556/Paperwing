@@ -324,7 +324,7 @@ fn paused_partial_survives_worker_exit_and_resumes_with_a_real_byte_range() {
 }
 
 #[test]
-fn changed_validator_restarts_instead_of_splicing_two_versions_of_same_size() {
+fn changed_validator_preserves_the_partial_until_confirmed_restart_of_same_size_file() {
     verify_resume(Change::Remote);
 }
 
@@ -343,6 +343,52 @@ enum Change {
     Remote,
     Local,
     Retry,
+}
+
+fn saved_files(directory: &std::path::Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    fs::read_dir(directory)
+        .expect("download directory")
+        .map(|entry| {
+            let path = entry.expect("saved file").path();
+            let bytes = fs::read(&path).expect("saved bytes");
+            (path, bytes)
+        })
+        .collect()
+}
+
+fn expect_version_conflict(worker: &Worker, task: &Task) {
+    let blocked = worker.snapshot("recoverable version conflict", |tasks| {
+        tasks.len() == 1 && tasks[0].status == Status::Error
+    });
+    assert_eq!(blocked[0].gid, task.gid);
+    assert_eq!(blocked[0].done, task.done);
+    assert!(!task.path.exists());
+    worker.send(Command::ChangeSource {
+        gid: task.gid.clone(),
+        source: task.source.clone(),
+        restart: false,
+    });
+    worker.wait(
+        "confirmation required for incompatible bytes",
+        |event| match event {
+            Event::SourceConflict {
+                gid,
+                source,
+                reason,
+                done,
+                total,
+            } => {
+                assert_eq!(gid, &task.gid);
+                assert_eq!(source, &task.source);
+                assert!(reason.contains("版本"));
+                assert_eq!(*done, task.done);
+                assert_eq!(*total, Some(task.total));
+                Some(())
+            }
+            Event::SourceChanged { .. } | Event::SourceChangeFailed { .. } => panic!("{event:?}"),
+            _ => None,
+        },
+    );
 }
 
 fn verify_resume(change: Change) {
@@ -404,7 +450,30 @@ fn verify_resume(change: Change) {
     assert_eq!(restored[0].gid, ids[0]);
     assert_eq!(restored[0].source, paused[0].source);
     assert_eq!(restored[0].done, paused[0].done);
+    let original = matches!(change, Change::Remote).then(|| saved_files(&fixture.directory()));
     worker.send(Command::Resume(ids.clone()));
+    if let Some(original) = original {
+        // A new ETag on a file of exactly the same size must not cause a
+        // silent restart, even via the outer engine's normal resume command.
+        expect_version_conflict(&worker, &restored[0]);
+        assert!(original.len() >= 2, "missing partial or checkpoint");
+        assert!(saved_files(&fixture.directory()) == original);
+        worker.send(Command::ChangeSource {
+            gid: ids[0].clone(),
+            source: restored[0].source.clone(),
+            restart: true,
+        });
+        worker.wait("explicit restart acknowledged", |event| match event {
+            Event::SourceChanged { gid, retained } => {
+                assert_eq!(gid, &ids[0]);
+                assert!(!retained);
+                Some(())
+            }
+            Event::SourceConflict { .. } | Event::SourceChangeFailed { .. } => panic!("{event:?}"),
+            _ => None,
+        });
+        worker.send(Command::Resume(ids.clone()));
+    }
     if matches!(change, Change::Retry) {
         let failed = worker.snapshot("HTTP failure before resume", |tasks| {
             tasks.len() == 1 && tasks[0].status == Status::Error
@@ -426,6 +495,11 @@ fn verify_resume(change: Change) {
     let bytes = fs::read(&task.path).expect("resumed file");
     assert_eq!(bytes.len(), fixture.payload.data.len());
     if matches!(change, Change::Remote) {
+        assert!(
+            requests
+                .iter()
+                .any(|request| request.start == 0 && request.validator.as_deref() == Some(CHANGED))
+        );
         assert!(bytes.iter().all(|&byte| byte == 0xa5));
     } else {
         let expected_start = match change {

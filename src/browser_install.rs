@@ -152,6 +152,7 @@ mod install {
     use serde::{Deserialize, Serialize};
     use std::io::{ErrorKind, Write};
 
+    // Keep the published native host ID and per-user manifest directory stable.
     pub(super) const HOST_NAME: &str = "app.peregrine_falcon.bridge";
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -208,7 +209,7 @@ mod install {
         fn manifest(&self) -> Manifest {
             Manifest {
                 name: HOST_NAME.into(),
-                description: "Peregrine Falcon desktop link bridge".into(),
+                description: "Paperwing desktop link bridge".into(),
                 path: self.exe.clone(),
                 kind: "stdio".into(),
                 allowed_origins: vec![format!("chrome-extension://{EXTENSION_ID}/")],
@@ -539,7 +540,7 @@ mod tests {
     fn setup() -> (tempfile::TempDir, Host, Fake) {
         let root = tempfile::tempdir().unwrap();
         let host = Host {
-            exe: root.path().join("测试 文件夹").join("Peregrine Falcon.exe"),
+            exe: root.path().join("测试 文件夹").join("Paperwing.exe"),
             dir: root.path().join("NativeMessaging"),
         };
         let registry = Fake {
@@ -562,6 +563,7 @@ mod tests {
         let first = fs::read(host.path())?;
         let json: serde_json::Value = serde_json::from_slice(&first)?;
         assert_eq!(json["name"], "app.peregrine_falcon.bridge");
+        assert_eq!(json["description"], "Paperwing desktop link bridge");
         assert_eq!(json["path"], host.exe.to_str().unwrap());
         assert_eq!(json["type"], "stdio");
         assert_eq!(
@@ -594,7 +596,7 @@ mod tests {
             .unwrap()
             .push("chrome-extension://other/".into());
         let mut other: serde_json::Value = serde_json::from_slice(&valid)?;
-        other["path"] = "D:\\Elsewhere\\Peregrine Falcon.exe".into();
+        other["path"] = "D:\\Elsewhere\\Paperwing.exe".into();
         for bytes in [
             serde_json::to_vec(&altered)?,
             serde_json::to_vec(&other)?,
@@ -672,6 +674,7 @@ mod tests {
         let manifest = dir.join("manifest.json");
         fs::copy(bundled.join("manifest.json"), &manifest)?;
         let json: serde_json::Value = serde_json::from_slice(&read_manifest(&manifest)?)?;
+        assert_eq!(json["name"], "Paperwing");
         assert_eq!(json["version"], "1.0.0");
         assert!(check_extension(dir).is_err());
         for name in OBSERVER_FILES {

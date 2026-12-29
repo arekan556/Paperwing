@@ -1,8 +1,8 @@
-# librqbit 9.1.0 in Peregrine Falcon
+# librqbit 9.1.0 in Paperwing
 
-Peregrine Falcon uses the Rust libraries from [anefzaoui/rqbit at 8b3065ba84a4b19f9e2d626a4e3f3795df5547a0](https://github.com/anefzaoui/rqbit/tree/8b3065ba84a4b19f9e2d626a4e3f3795df5547a0), a fork of [Igor Katson's rqbit](https://github.com/ikatson/rqbit). The [upstream notice](LICENSE) reads “Copyright 2021 Igor Katson”. These crates retain the [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0). The [Windows notices](../../THIRD-PARTY-NOTICES.txt) include the license text.
+Paperwing uses the Rust libraries from [anefzaoui/rqbit at 8b3065ba84a4b19f9e2d626a4e3f3795df5547a0](https://github.com/anefzaoui/rqbit/tree/8b3065ba84a4b19f9e2d626a4e3f3795df5547a0), a fork of [Igor Katson's rqbit](https://github.com/ikatson/rqbit). The [upstream notice](LICENSE) reads “Copyright 2021 Igor Katson”. These crates retain the [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0). The [Windows notices](../../THIRD-PARTY-NOTICES.txt) include the license text.
 
-[Mister Download Manager's manifest at d891c222688a5488372048307d20342723438534](https://github.com/anefzaoui/misterdownloadmanager/blob/d891c222688a5488372048307d20342723438534/Cargo.toml#L376-L390) identifies this revision and the separate [uTP transport](../librqbit-utp/PEREGRINE.md). Its [torrent credits](https://github.com/anefzaoui/misterdownloadmanager/blob/d891c222688a5488372048307d20342723438534/ATTRIBUTION.md#torrents-mdm-torrent) identify the contributors whose upstream fixes the fork incorporates. Peregrine Falcon takes the libraries directly from their repositories. The MDM application is outside this distribution. Peregrine Falcon's own code retains its [MIT license](../../LICENSE).
+[Mister Download Manager's manifest at d891c222688a5488372048307d20342723438534](https://github.com/anefzaoui/misterdownloadmanager/blob/d891c222688a5488372048307d20342723438534/Cargo.toml#L376-L390) identifies this revision and the separate [uTP transport](../librqbit-utp/PEREGRINE.md). Its [torrent credits](https://github.com/anefzaoui/misterdownloadmanager/blob/d891c222688a5488372048307d20342723438534/ATTRIBUTION.md#torrents-mdm-torrent) identify the contributors whose upstream fixes the fork incorporates. Paperwing takes the libraries directly from their repositories. The MDM application is outside this distribution. Paperwing's own code retains its [MIT license](../../LICENSE).
 
 ## Build scope
 
@@ -10,6 +10,8 @@ The [application manifest](../../Cargo.toml) selects the local `librqbit` crate 
 
 ## Local changes
 
+* [Transport selection](crates/librqbit/src/stream_connect.rs) gives uTP a short head start on the next connection to a peer that accepted TCP but dropped the BitTorrent handshake. Hints expire with time or session shutdown. The same fallback also covers the transfer after metadata resolution. The [DHT](crates/dht/src/dht.rs) checks remaining cached contacts in bounded batches when the first routes do not find a peer.
+* [Peer connections](crates/librqbit/src/peer_connection.rs) merge partial BEP 10 announcements and respect disabled extensions. The [handshake decoder](crates/peer_binary_protocol/src/extended/handshake.rs) represents omitted IDs as absent. The [BEP 9 decoder](crates/peer_binary_protocol/src/lib.rs) skips unrecognized metadata message types without accepting malformed known messages.
 * [Cargo.toml](Cargo.toml) removes the command-line and desktop applications from the workspace. The source subset omits the web UI, test fixtures, benchmark and upstream project tooling. The application supplies the lockfile.
 * [session.rs](crates/librqbit/src/session.rs) and [torrent_state/mod.rs](crates/librqbit/src/torrent_state/mod.rs) preserve per-torrent tracker settings, use read-only DHT queries during metadata lookup and support an outgoing uTP socket without opening a peer listener.
 * [dht_utils.rs](crates/librqbit/src/dht_utils.rs) deduplicates peer attempts, limits retries after transient connection failures and places the peer that supplied verified metadata first for the subsequent download.

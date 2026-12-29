@@ -15,7 +15,7 @@ from settings_pages import switch
 
 
 class Origin(BaseHTTPRequestHandler):
-    payload = b"Peregrine Falcon verification reference\n" * 25000
+    payload = b"Paperwing sample verification reference\n" * 25000
     paths = []
 
     def log_message(self, *_):

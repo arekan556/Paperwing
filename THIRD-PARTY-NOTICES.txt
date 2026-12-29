@@ -1,4 +1,4 @@
-Peregrine Falcon — third-party notices for Windows x64
+Paperwing — third-party notices for Windows x64
 
 Normal dependencies of the locked x86_64-pc-windows-msvc build, including
 procedural macros. The index gives package versions, declared licenses and
@@ -8,7 +8,7 @@ for reference. See the linked sources for project-specific notices.
 
 Vendored libraries
 
-Peregrine Falcon's own code is distributed under the MIT license. The
+Paperwing's own code is distributed under the MIT license. The
 following Rust libraries retain their Apache License, Version 2.0 terms.
 
 librqbit 9.1.0 and its workspace libraries
@@ -18,14 +18,14 @@ This fork of https://github.com/ikatson/rqbit includes changes by the
 Mister Download Manager contributors and upstream fixes credited to
 Damián Búho, uzinag (qnfm), zerx-lab, Lucas Clemente Vella, Poonnawit,
 MemoDo-En, Jake Huneau, Martin Bruse and Adam Greenwell.
-Peregrine Falcon modifies the workspace, DHT lookups, peer discovery,
+Paperwing modifies the workspace, DHT lookups, peer discovery,
 metadata exchange, tracker settings and outgoing uTP socket handling.
 See vendor/rqbit/PEREGRINE.md and vendor/rqbit/crates/dht/PEREGRINE.md.
 
 librqbit-utp 0.7.0
 Copyright 2021 Igor Katson
 https://github.com/ikatson/librqbit-utp/tree/06e1c53c8df6edb2830d6aab64a6d4bed8479908
-Peregrine Falcon modifies the floating-point import in the CUBIC module.
+Paperwing modifies the floating-point import in the CUBIC module.
 See vendor/librqbit-utp/PEREGRINE.md.
 
 The library revisions follow Mister Download Manager's manifest. The
@@ -33,7 +33,7 @@ MDM application itself is outside this distribution.
 https://github.com/anefzaoui/misterdownloadmanager/blob/d891c222688a5488372048307d20342723438534/Cargo.toml#L376-L390
 https://github.com/anefzaoui/misterdownloadmanager/blob/d891c222688a5488372048307d20342723438534/ATTRIBUTION.md#torrents-mdm-torrent
 
-This build modifies GPUI 0.2.2 for Windows Gaussian background compositing, quad dispatch and explicit layout units. See vendor/gpui/PEREGRINE.md in the source distribution.
+This build modifies GPUI 0.2.2 for Windows Gaussian background compositing, quad dispatch, explicit layout units and window restoration. See vendor/gpui/PEREGRINE.md in the source distribution.
 
 Package index
 

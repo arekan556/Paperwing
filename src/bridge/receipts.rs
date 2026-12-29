@@ -11,7 +11,7 @@ use std::{
 use uuid::Uuid;
 
 const LEASE_MS: u64 = 180_000;
-const HISTORY_MS: u64 = 3_600_000;
+pub(super) const HISTORY_MS: u64 = 3_600_000;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -119,6 +119,16 @@ pub fn pending(profile: &Path, receipt: &str) -> bool {
     location(profile, receipt)
         .and_then(|path| Ok(load(&path)?.current(now_ms()?) == State::Pending))
         .unwrap_or(false)
+}
+
+// Unlike a poll, a progress read never resolves an expired claim or waits
+// for a writer. Accepted receipts are immutable and atomically published.
+pub(super) fn accepted_at(profile: &Path, id: &str, now: u64) -> Option<u64> {
+    let record = load(&location(profile, id).ok()?).ok()?;
+    (record.state == State::Accepted
+        && record.source.is_none()
+        && now.checked_sub(record.changed)? < HISTORY_MS)
+        .then_some(record.changed)
 }
 
 enum Action<'a> {

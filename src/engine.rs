@@ -25,7 +25,19 @@ pub enum Command {
     Pause(Vec<String>),
     Resume(Vec<String>),
     Remove(Vec<String>),
-    ChangeSource { gid: String, source: String },
+    ChangeSource {
+        gid: String,
+        source: String,
+        restart: bool,
+    },
+    SelectFiles {
+        gid: String,
+        files: Option<Vec<usize>>,
+    },
+    SetHttpLimit {
+        gid: String,
+        limit: Option<u32>,
+    },
     Configure(Settings),
     Restart,
     Shutdown,
@@ -48,6 +60,13 @@ pub enum Event {
         gid: String,
         retained: bool,
     },
+    SourceConflict {
+        gid: String,
+        source: String,
+        reason: String,
+        done: u64,
+        total: Option<u64>,
+    },
     SourceChangeFailed {
         gid: String,
         error: String,
@@ -58,7 +77,7 @@ type Runner = fn(PathBuf, Launch, Receiver<Command>, Sender<Event>);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Protocol {
-    // HTTP, HLS and eD2k share one file queue and one side of the slot pool.
+    // HTTP, HLS, DASH and eD2k share one file queue and one side of the slot pool.
     Http,
     Bt,
 }
@@ -127,7 +146,7 @@ impl Worker {
         };
         let profile = root.join(name);
         let thread = thread::Builder::new()
-            .name(format!("peregrine-falcon-{name}"))
+            .name(format!("paperwing-{name}"))
             .spawn(move || run(profile, launch, input, output))?;
         Ok(Self {
             commands,
@@ -200,6 +219,7 @@ impl Worker {
                 }
                 event @ (Event::Error(_)
                 | Event::SourceChanged { .. }
+                | Event::SourceConflict { .. }
                 | Event::SourceChangeFailed { .. }) => output.send(event)?,
                 _ => bail!("任务操作确认顺序异常"),
             }
@@ -223,6 +243,7 @@ impl Worker {
                 Event::Configured(actual) if actual == *settings => configured = true,
                 event @ (Event::Error(_)
                 | Event::SourceChanged { .. }
+                | Event::SourceConflict { .. }
                 | Event::SourceChangeFailed { .. }) => output.send(event)?,
                 Event::ConfigureFailed(message) => bail!("{message}"),
                 _ => bail!("下载设置确认异常"),
@@ -244,6 +265,7 @@ impl Worker {
                 Ok(
                     event @ (Event::Error(_)
                     | Event::SourceChanged { .. }
+                    | Event::SourceConflict { .. }
                     | Event::SourceChangeFailed { .. }),
                 ) => output.send(event)?,
                 Ok(Event::Offline(message)) => bail!("{message}"),
@@ -337,16 +359,40 @@ impl Router<'_> {
                 Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) | Ok(Command::Shutdown) => return Ok(false),
                 Ok(Command::Restart) => return Ok(true),
-                Ok(Command::ChangeSource { gid, source }) => {
+                Ok(Command::SetHttpLimit { gid, limit }) => {
+                    if gid.starts_with("http-") {
+                        self.http
+                            .commands
+                            .send(Command::SetHttpLimit { gid, limit })?;
+                    } else {
+                        self.output
+                            .send(Event::Error("只能调整普通 HTTP 任务的连接上限".into()))?;
+                    }
+                }
+                Ok(Command::SelectFiles { gid, files }) => {
+                    if gid.starts_with("bt-") {
+                        self.bt.commands.send(Command::SelectFiles { gid, files })?;
+                    } else {
+                        self.output
+                            .send(Event::Error("只能修改 BT 任务的文件选择".into()))?;
+                    }
+                }
+                Ok(Command::ChangeSource {
+                    gid,
+                    source,
+                    restart,
+                }) => {
                     if !gid.starts_with("http-") {
                         self.output.send(Event::SourceChangeFailed {
                             gid,
                             error: "只能更换 HTTP 任务的下载链接".into(),
                         })?;
                     } else {
-                        self.http
-                            .commands
-                            .send(Command::ChangeSource { gid, source })?;
+                        self.http.commands.send(Command::ChangeSource {
+                            gid,
+                            source,
+                            restart,
+                        })?;
                     }
                 }
                 Ok(Command::Add(batch)) => {

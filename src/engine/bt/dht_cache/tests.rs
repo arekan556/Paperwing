@@ -112,8 +112,12 @@ struct Query {
 
 impl Query {
     async fn receive(socket: &UdpSocket) -> Result<Self> {
+        timeout(DEADLINE, Self::read(socket)).await?
+    }
+
+    async fn read(socket: &UdpSocket) -> Result<Self> {
         let mut bytes = vec![0; 512];
-        let (n, sender) = timeout(DEADLINE, socket.recv_from(&mut bytes)).await??;
+        let (n, sender) = socket.recv_from(&mut bytes).await?;
         bytes.truncate(n);
         ensure!(sender.ip().is_loopback());
         Ok(Self { bytes, sender })
@@ -368,6 +372,160 @@ async fn stale_or_invalid_dht_peers_do_not_hide_later_roots() -> Result<()> {
         timeout(DEADLINE, peers.next()).await?,
         Some("127.0.0.1:6881".parse()?)
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn all_cached_hints_reach_the_only_live_node_at_the_end() -> Result<()> {
+    let bootstrap = UdpSocket::bind("127.0.0.1:0").await?;
+    let dht = local_dht(&bootstrap).await?;
+    let _stop = dht.cancellation_token().clone().drop_guard();
+    check_hint_tail(&dht, 0).await
+}
+
+async fn check_hint_tail(dht: &Dht, live_roots: usize) -> Result<()> {
+    let sockets = full_hint_list(dht).await?;
+    let mut peers = dht.get_peers_for_metadata(Id20::default());
+    // Only the last cached contact has an answer. A live routing-table
+    // contact, when present, must not displace the final hint indefinitely.
+    let mut checked = 0;
+    for (advance_ms, slots) in [(0, 8), (2100, 16), (4000, 24), (2000, 32), (2000, 40)] {
+        if advance_ms != 0 {
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_millis(advance_ms)).await;
+            tokio::time::resume();
+        }
+        let end = (slots - live_roots).min(sockets.len());
+        for (index, socket) in sockets.iter().enumerate().take(end).skip(checked) {
+            let query = Query::receive(socket)
+                .await
+                .with_context(|| format!("cached contact {} was skipped", index + 1))?;
+            assert!(query.contains(b"9:get_peers"));
+            if index == 31 {
+                query.reply_as(socket, PEER, [32; 20]).await?;
+            }
+        }
+        checked = end;
+        if checked == sockets.len() {
+            break;
+        }
+        assert!(
+            timeout(Duration::from_millis(20), Query::receive(&sockets[checked]))
+                .await
+                .is_err(),
+            "next wave was sent before its turn"
+        );
+    }
+    assert_eq!(
+        timeout(DEADLINE, peers.next()).await?,
+        Some("127.0.0.1:6881".parse()?)
+    );
+    for (idx, socket) in sockets.iter().enumerate() {
+        let mut packet = [0; 512];
+        match socket.try_recv_from(&mut packet) {
+            Ok((len, _)) => anyhow::bail!(
+                "extra frame on hint {}: {:?}",
+                idx + 1,
+                String::from_utf8_lossy(&packet[..len])
+            ),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => (),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+
+async fn full_hint_list(dht: &Dht) -> Result<Vec<UdpSocket>> {
+    let mut hints = Vec::new();
+    let mut sockets = Vec::new();
+    for i in 1..=32 {
+        let socket = UdpSocket::bind("127.0.0.1:0").await?;
+        hints.push((Id20::new([i; 20]), socket.local_addr()?));
+        sockets.push(socket);
+    }
+    dht.set_routing_hints(hints);
+    Ok(sockets)
+}
+
+#[tokio::test]
+async fn a_live_route_does_not_permanently_displace_the_last_cached_hint() -> Result<()> {
+    let bootstrap = UdpSocket::bind("127.0.0.1:0").await?;
+    let live = UdpSocket::bind("127.0.0.1:0").await?;
+    let dht = local_dht(&bootstrap).await?;
+    let _stop = dht.cancellation_token().clone().drop_guard();
+    let mut contact = b"5:nodes26:".to_vec();
+    contact.extend(NODE);
+    contact.extend([127, 0, 0, 1]);
+    contact.extend(live.local_addr()?.port().to_be_bytes());
+    Query::receive(&bootstrap)
+        .await?
+        .reply(&bootstrap, &contact)
+        .await?;
+    let ready = tokio::sync::Notify::new();
+    let exercise = async {
+        timeout(DEADLINE, ready.notified()).await?;
+        check_hint_tail(&dht, 1).await
+    };
+    tokio::pin!(exercise);
+    let (mut finds, mut lookups, mut pings) = (0, 0, 0);
+    // The worker's first health check can race the FIND_NODE response while
+    // this route is still Unknown. Serve it separately from the file lookup.
+    loop {
+        tokio::select! {
+            biased;
+            query = Query::read(&live) => {
+                let query = query?;
+                if query.contains(b"1:q4:ping") {
+                    pings += 1;
+                    assert_eq!(pings, 1, "repeated maintenance ping");
+                    assert!(!query.contains(b"9:info_hash"));
+                    query.reply(&live, b"").await?;
+                } else if query.contains(b"1:q9:find_node") {
+                    finds += 1;
+                    assert_eq!(finds, 1, "repeated bootstrap lookup");
+                    query.reply(&live, b"5:nodes0:").await?;
+                    ready.notify_one();
+                } else {
+                    assert!(query.contains(b"1:q9:get_peers") && query.contains(b"9:info_hash"));
+                    lookups += 1;
+                    assert_eq!(lookups, 1, "repeated GET_PEERS on the live route");
+                    query.reply(&live, b"5:nodes0:").await?;
+                }
+            }
+            result = &mut exercise => { result?; break; }
+        }
+    }
+    assert_eq!((finds, lookups), (1, 1));
+    Ok(())
+}
+
+#[tokio::test]
+async fn ending_a_lookup_after_first_result_cancels_remaining_hint_waves() -> Result<()> {
+    let bootstrap = UdpSocket::bind("127.0.0.1:0").await?;
+    let dht = local_dht(&bootstrap).await?;
+    let _stop = dht.cancellation_token().clone().drop_guard();
+    let sockets = full_hint_list(&dht).await?;
+    let mut peers = dht.get_peers_for_metadata(Id20::default());
+    for (index, socket) in sockets[..8].iter().enumerate() {
+        let query = Query::receive(socket).await?;
+        if index == 0 {
+            query.reply_as(socket, PEER, [1; 20]).await?;
+        }
+    }
+    assert_eq!(
+        timeout(DEADLINE, peers.next()).await?,
+        Some("127.0.0.1:6881".parse()?)
+    );
+    drop(peers);
+    tokio::task::yield_now().await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(64)).await;
+    tokio::time::resume();
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    for socket in &sockets {
+        assert!(matches!(socket.try_recv_from(&mut [0; 512]), Err(e)
+            if e.kind() == std::io::ErrorKind::WouldBlock));
+    }
     Ok(())
 }
 

@@ -35,7 +35,7 @@ impl Picker {
             .map(str::trim)
             .filter(|line| !line.is_empty() && !line.starts_with('#'))
             .filter_map(|line| normalize_source(line).ok())
-            .filter(|source| source.starts_with("magnet:") && seen.insert(source.clone()))
+            .filter(|source| incoming::magnet_key(source).is_some_and(|key| seen.insert(key)))
             .map(|source| {
                 let (name, default, _) = incoming::describe(&source);
                 ManualLink {
@@ -60,6 +60,10 @@ impl Picker {
 
     pub(super) fn summary(&self, source: &str) -> Option<String> {
         self.choice(source).map(Selection::summary)
+    }
+
+    pub(super) fn offered_size(&self, row: &incoming::Offer) -> Option<u64> {
+        self.choice(&row.source).map(|s| s.size).or(row.size)
     }
 
     pub(super) fn expected_size(&self, text: &str) -> Option<u64> {
@@ -176,10 +180,9 @@ impl Picker {
                     self.apply_to(item);
                 }
             }
-            Request::Capture { item, .. } => self.apply_to(item),
             Request::ReceiveBatch(batch) => {
-                for (item, _) in batch {
-                    self.apply_to(item);
+                for row in batch {
+                    self.apply_to(&mut row.item);
                 }
             }
             _ => {}
@@ -237,7 +240,7 @@ impl Picker {
                     .gap(px(8.))
                     .text_size(px(13.))
                     .child(icon("torrent", 16., 0x7253ce))
-                    .child(div().flex_1().min_w_0().truncate().child(link.name.clone()))
+                    .child(filename::label(("manual-magnet", index), &link.name).flex_1())
                     .child(
                         options::muted(
                             self.summary(&link.source)
@@ -365,14 +368,58 @@ impl Desktop {
     }
 
     pub(super) fn magnet_view(&self, preview: &Preview, cx: &Context<Self>) -> AnyElement {
-        let name = incoming::describe(&preview.source).0;
+        self.file_picker(preview, None, cx)
+    }
+
+    pub(in crate::ui) fn reselect_view(
+        &self,
+        task: &Task,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let draft = self.bt_reselect.as_ref()?;
+        (draft.preview.source.as_ref() == task.gid)
+            .then(|| self.file_picker(&draft.preview, Some(task), cx))
+    }
+
+    fn file_picker(
+        &self,
+        preview: &Preview,
+        task: Option<&Task>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let editing = task.is_some();
+        let name = task.map_or_else(|| incoming::describe(&preview.source).0, |t| t.name.clone());
+        let finish = |save| {
+            cx.listener(move |this, _: &ClickEvent, w, cx| {
+                if editing {
+                    this.finish_reselect(save, w, cx);
+                } else {
+                    this.finish_magnet(save, w, cx);
+                }
+            })
+        };
         let ready = matches!(preview.state, State::Ready(_));
         let failed = matches!(preview.state, State::Failed(_));
         let can_save = preview.can_submit();
-        let hint = if let Some(error) = self.form.as_ref().and_then(|f| f.error.as_ref()) {
+        let error = if editing {
+            self.bt_reselect.as_ref().and_then(|d| d.error.as_ref())
+        } else {
+            self.form.as_ref().and_then(|f| f.error.as_ref())
+        };
+        let hint = if let Some(error) = error {
             options::muted(error.clone())
                 .text_color(rgb(RED))
                 .line_clamp(2)
+        } else if let Some(task) = task {
+            options::muted(if !ready {
+                "仅从本机读取文件列表"
+            } else if matches!(task.status, Status::Paused | Status::Error) {
+                "更改后任务暂停，已下载的文件会保留"
+            } else if task.status == Status::Complete {
+                "补选或文件缺失时重新排队，保留已下载文件"
+            } else {
+                "更改后重新排队，已下载的文件会保留"
+            })
         } else if ready {
             options::muted("确认后返回新建下载")
         } else {
@@ -383,6 +430,12 @@ impl Desktop {
         } else {
             let (glyph, color, title, detail) = match &preview.state {
                 State::Failed(reason) => ("alert", RED, "无法获取文件列表", reason.as_str()),
+                _ if editing => (
+                    "clock",
+                    BLUE,
+                    "正在读取文件列表…",
+                    "正在核对种子信息和已选文件，可随时取消。",
+                ),
                 _ => (
                     "clock",
                     BLUE,
@@ -414,10 +467,16 @@ impl Desktop {
                     .px(px(24.))
                     .gap(px(16.))
                     .child(panels::panel_title("torrent", "选择文件", BLUE))
-                    .child(options::muted(name).min_w_0().flex_1().truncate())
+                    .child(
+                        filename::label("magnet-title", &name)
+                            .text_size(px(12.))
+                            .text_color(rgb(GRAY))
+                            .flex_1(),
+                    )
                     .child(
                         row()
                             .id("close-magnet")
+                            .flex_shrink_0()
                             .size(px(30.))
                             .rounded_full()
                             .bg(glass::clear())
@@ -426,9 +485,7 @@ impl Desktop {
                             .cursor_pointer()
                             .hover(|d| d.bg(rgb(PALE)))
                             .child(icon("close", 17., GRAY))
-                            .on_click(
-                                cx.listener(|this, _, w, cx| this.finish_magnet(false, w, cx)),
-                            ),
+                            .on_click(finish(false)),
                     ),
             )
             .child(div().px(px(24.)).child(content))
@@ -438,7 +495,7 @@ impl Desktop {
                     .child(
                         button(
                             "back-magnet",
-                            if ready {
+                            if ready || editing {
                                 "取消"
                             } else if failed {
                                 "返回"
@@ -447,24 +504,37 @@ impl Desktop {
                             },
                             false,
                         )
-                        .on_click(cx.listener(|this, _, w, cx| this.finish_magnet(false, w, cx))),
+                        .on_click(finish(false)),
                     )
                     .when(failed, |d| {
-                        d.child(button("retry-magnet", "重新解析", true).on_click(
-                            cx.listener(move |this, _, w, cx| this.select_magnet(&source, w, cx)),
-                        ))
+                        let retry = if editing {
+                            "重新读取"
+                        } else {
+                            "重新解析"
+                        };
+                        d.child(button("retry-magnet", retry, true).on_click(cx.listener(
+                            move |this, _, w, cx| {
+                                if editing {
+                                    this.open_reselect(w, cx);
+                                } else {
+                                    this.select_magnet(&source, w, cx);
+                                }
+                            },
+                        )))
                     })
                     .when(ready, |d| {
                         d.child(
-                            button("save-magnet", "确认选择", true)
-                                .when(!can_save, |d| d.opacity(0.5).cursor_default())
-                                .when(can_save, |d| {
-                                    d.on_click(
-                                        cx.listener(|this, _, w, cx| {
-                                            this.finish_magnet(true, w, cx)
-                                        }),
-                                    )
-                                }),
+                            button(
+                                "save-magnet",
+                                if editing {
+                                    "保存选择"
+                                } else {
+                                    "确认选择"
+                                },
+                                true,
+                            )
+                            .when(!can_save, |d| d.opacity(0.5).cursor_default())
+                            .when(can_save, |d| d.on_click(finish(true))),
                         )
                     }),
             )
@@ -494,7 +564,7 @@ mod tests {
         let mut untouched = request(&offers)?;
         picker.apply(&mut untouched)?;
         assert!(
-            matches!(untouched, Request::ReceiveBatch(batch) if batch.iter().all(|(task,_)|task.files.is_none()))
+            matches!(untouched, Request::ReceiveBatch(batch) if batch.iter().all(|row|row.item.files.is_none()))
         );
 
         let (first, _rx) = picker.begin(FIRST).unwrap();
@@ -510,12 +580,12 @@ mod tests {
         let Request::ReceiveBatch(batch) = batch else {
             panic!("expected batch")
         };
-        assert_eq!(batch[0].0.source, SECOND);
-        assert_eq!(batch[0].0.files.as_deref(), Some(&[4][..]));
-        assert_eq!(batch[0].1, ["receipt-b"]);
-        assert_eq!(batch[1].0.source, FIRST);
-        assert_eq!(batch[1].0.files.as_deref(), Some(&[1, 4][..]));
-        assert_eq!(batch[1].1, ["receipt-a"]);
+        assert_eq!(batch[0].item.source, SECOND);
+        assert_eq!(batch[0].item.files.as_deref(), Some(&[4][..]));
+        assert_eq!(batch[0].receipts, ["receipt-b"]);
+        assert_eq!(batch[1].item.source, FIRST);
+        assert_eq!(batch[1].item.files.as_deref(), Some(&[1, 4][..]));
+        assert_eq!(batch[1].receipts, ["receipt-a"]);
 
         offers.rows[0].selected = false;
         assert!(picker.begin(FIRST).is_none());
@@ -525,9 +595,13 @@ mod tests {
         picker.cancel();
         let mut single = request(&offers)?;
         picker.apply(&mut single)?;
-        assert!(
-            matches!(single,Request::Capture{receipt,item} if receipt=="receipt-a" && item.source==FIRST && item.files==Some(vec![1,4]))
-        );
+        let Request::ReceiveBatch(single) = single else {
+            panic!("expected one task")
+        };
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].receipts, ["receipt-a"]);
+        assert_eq!(single[0].item.source, FIRST);
+        assert_eq!(single[0].item.files, Some(vec![1, 4]));
         Ok(())
     }
 
@@ -555,6 +629,24 @@ mod tests {
         assert!(
             matches!(manual,Request::Engine(Command::Add(items)) if items[0].files.is_none() && items[1].files==Some(vec![4]))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn magnet_encodings_share_manual_picker_and_saved_selection() -> Result<()> {
+        let hex = "magnet:?xt=urn:btih:000102030405060708090a0b0c0d0e0f10111213";
+        let alias = "magnet:?xt=urn:btih:AAAQEAYEAUDAOCAJBIFQYDIOB4IBCEQT";
+        let mut picker = Picker::default();
+        picker.set_links(&format!("{hex}\n{alias}\n{alias}&so=1"));
+        assert_eq!(picker.manual.len(), 2);
+        let (token, _rx) = picker.begin(hex).unwrap();
+        assert!(picker.finish(&token, Ok(files())));
+        picker.save()?;
+        picker.set_links(alias);
+        assert_eq!(picker.expected_size(alias), Some(9));
+        let offers = Offers::from_text(&format!("{alias}&xl=5000")).unwrap();
+        assert_eq!(picker.offered_size(&offers.rows[0]), Some(9));
+        assert!(picker.choice(&format!("{alias}&so=1")).is_none());
         Ok(())
     }
 

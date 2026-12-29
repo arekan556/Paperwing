@@ -14,18 +14,24 @@ use std::{
     io::{ErrorKind, IoSlice, Read, Seek, SeekFrom, Write},
     ops::Range,
     path::{Component, Path, PathBuf},
-    sync::{Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard},
 };
 
 #[derive(Clone)]
 pub(super) struct Selection {
     pub folder: PathBuf,
     pub indices: Option<Vec<usize>>,
-    pub resume: bool,
+    pub outputs: Arc<Mutex<metadata::Outputs>>,
 }
 
 impl Selection {
-    fn open_output(&self, relative: &Path, len: u64) -> Result<File> {
+    pub fn outputs(&self) -> Result<MutexGuard<'_, metadata::Outputs>> {
+        self.outputs
+            .lock()
+            .map_err(|_| anyhow::anyhow!("无法校验 BT 文件身份"))
+    }
+
+    fn open_output(&self, id: usize, relative: &Path, len: u64) -> Result<File> {
         let mut path = self.folder.clone();
         let mut components = relative.components().peekable();
         while let Some(part) = components.next() {
@@ -40,11 +46,12 @@ impl Selection {
                     .create_new(true)
                     .open(&path)
                 {
-                    Ok(file) => Ok(file),
-                    Err(e) if self.resume && e.kind() == ErrorKind::AlreadyExists => {
-                        let (file, opened) = metadata::open_regular(&path, true)?;
-                        ensure!(opened.len() <= len, "原下载文件已更换，无法安全续传");
+                    Ok(file) => {
+                        self.outputs()?.created(id, path, &file)?;
                         Ok(file)
+                    }
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                        self.outputs()?.reopen(id, path, len)
                     }
                     Err(e) => Err(e.into()),
                 };
@@ -154,11 +161,7 @@ impl SelectedFiles {
 impl TorrentStorage for SelectedFiles {
     fn init(&mut self, _: &ManagedTorrentShared, metadata: &TorrentMetadata) -> Result<()> {
         let mut outputs = Vec::with_capacity(metadata.file_infos.len());
-        let folder = fs::symlink_metadata(&self.plan.folder)?;
-        ensure!(
-            folder.is_dir() && !metadata::linked(&folder),
-            "种子目录无效或含链接"
-        );
+        self.plan.outputs()?.check_folder(&self.plan.folder)?;
         for (id, info) in metadata.file_infos.iter().enumerate() {
             let selected = self
                 .plan
@@ -166,7 +169,10 @@ impl TorrentStorage for SelectedFiles {
                 .as_ref()
                 .is_none_or(|ids| ids.binary_search(&id).is_ok());
             let file = if selected && !info.attrs.padding {
-                Some(self.plan.open_output(&info.relative_filename, info.len)?)
+                Some(
+                    self.plan
+                        .open_output(id, &info.relative_filename, info.len)?,
+                )
             } else {
                 None
             };
@@ -266,20 +272,19 @@ mod tests {
     #[test]
     fn full_transfer_refuses_replacement_and_linked_resume_targets() -> Result<()> {
         let root = tempfile::tempdir()?;
-        let mut plan = Selection {
+        let plan = Selection {
             folder: root.path().to_owned(),
             indices: None,
-            resume: false,
+            outputs: Arc::new(Mutex::new(metadata::Outputs::new(root.path())?)),
         };
         let path = Path::new("files/a.bin");
-        assert!(plan.open_output(Path::new("../outside"), 3).is_err());
-        plan.open_output(path, 3)?.write_all(b"abc")?;
-        assert!(plan.open_output(path, 3).is_err());
-        plan.resume = true;
-        assert!(plan.open_output(path, 2).is_err());
-        plan.open_output(path, 3)?;
+        assert!(plan.open_output(0, Path::new("../outside"), 3).is_err());
+        plan.open_output(0, path, 3)?.write_all(b"abc")?;
+        assert!(plan.open_output(1, path, 3).is_err());
+        assert!(plan.open_output(0, path, 2).is_err());
+        plan.open_output(0, path, 3)?;
         fs::hard_link(root.path().join(path), root.path().join("link"))?;
-        assert!(plan.open_output(path, 3).is_err());
+        assert!(plan.open_output(0, path, 3).is_err());
         assert_eq!(fs::read(root.path().join(path))?, b"abc");
         Ok(())
     }
@@ -290,7 +295,7 @@ mod tests {
         let plan = Selection {
             folder: root.path().to_owned(),
             indices: Some(vec![1]),
-            resume: false,
+            outputs: Arc::new(Mutex::new(metadata::Outputs::new(root.path())?)),
         };
         let storage = SelectedFiles {
             data: Mutex::new(Some(Files {
@@ -301,7 +306,7 @@ mod tests {
                         len: 1,
                     },
                     Output {
-                        file: Some(plan.open_output(Path::new("selected"), 2)?),
+                        file: Some(plan.open_output(1, Path::new("selected"), 2)?),
                         start: 1,
                         len: 2,
                     },

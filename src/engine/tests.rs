@@ -246,6 +246,7 @@ fn ed2k_and_http_share_file_worker_without_sharing_source_edits() -> Result<()> 
     assert_eq!(task.total, 5_829_044_224);
     commands.send(Command::ChangeSource {
         gid: ids[2].clone(),
+        restart: false,
         source: "https://example.net/file".into(),
     })?;
     assert!(matches!(next(&events), Event::SourceChangeFailed { gid, .. } if gid == ids[2]));
@@ -399,4 +400,70 @@ fn mixed_queues_share_slots_across_pauses_and_live_limit_changes() -> Result<()>
     let _ = commands.send(Command::Shutdown);
     worker.join().expect("both queues stopped");
     result
+}
+
+#[test]
+fn http_limit_router_keeps_the_choice_across_an_engine_restart() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let profile = root.path().join("profile");
+    let directory = root.path().join("files");
+    let (commands, input) = mpsc::channel();
+    let (output, events) = mpsc::channel();
+    let thread = thread::spawn(move || {
+        supervise(
+            profile,
+            Settings::default(),
+            input,
+            output,
+            http::run,
+            queue,
+        );
+    });
+    assert!(matches!(next(&events), Event::Ready(_)));
+    let initial = snapshot(&events);
+    let bt = initial[0].gid.clone();
+    commands.send(Command::Add(
+        ["one.bin", "two.m3u8", "three.mpd"]
+            .map(|name| Submission {
+                source: format!("http://127.0.0.1:1/{name}"),
+                directory: directory.clone(),
+                filename: None,
+                paused: true,
+                files: None,
+            })
+            .into(),
+    ))?;
+    let Event::Added(ids) = next(&events) else {
+        bail!("missing HTTP limit test batch");
+    };
+    assert_eq!(ids.len(), 3);
+    assert_eq!(snapshot(&events).len(), 4);
+    let set = |gid: &String, limit| Command::SetHttpLimit {
+        gid: gid.clone(),
+        limit,
+    };
+    for id in [&bt, &ids[1], &ids[2]] {
+        commands.send(set(id, Some(2)))?;
+        assert!(matches!(next(&events), Event::Error(_)));
+    }
+    let check = |tasks: Vec<Task>, limit| {
+        assert_eq!(tasks.len(), 4);
+        for task in tasks {
+            assert_eq!(task.status, Status::Paused);
+            assert_eq!(
+                task.http_limit,
+                if task.gid == ids[0] { limit } else { None }
+            );
+        }
+    };
+    commands.send(set(&ids[0], Some(2)))?;
+    check(snapshot(&events), Some(2));
+    commands.send(Command::Restart)?;
+    assert!(matches!(next(&events), Event::Ready(_)));
+    check(snapshot(&events), Some(2));
+    commands.send(set(&ids[0], None))?;
+    check(snapshot(&events), None);
+    commands.send(Command::Shutdown)?;
+    thread.join().expect("both queues joined");
+    Ok(())
 }

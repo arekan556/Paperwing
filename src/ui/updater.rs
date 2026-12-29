@@ -20,6 +20,23 @@ pub(super) struct Controller {
 #[derive(Default)]
 struct IdleWindow(Option<Instant>);
 
+impl Controller {
+    /// A short visit to the foreground can occur between two idle checks.
+    pub(super) fn interrupt_idle(&mut self) {
+        self.quiet = IdleWindow::default();
+    }
+}
+
+fn in_background(window: &Window) -> bool {
+    // Windows can retain a thread's active HWND while the window is iconic
+    // or hidden. In either case it is no longer a foreground editing surface.
+    #[cfg(windows)]
+    if crate::tray::parked(window) {
+        return true;
+    }
+    !window.is_window_active()
+}
+
 impl IdleWindow {
     fn advance(&mut self, idle: bool, now: Instant) -> bool {
         if !idle {
@@ -170,7 +187,7 @@ impl Desktop {
             && !self.busy
             && !self.modal()
             && !self.sorting
-            && !w.is_window_active()
+            && in_background(w)
             && self.inbox.is_empty()
             && self.capture.is_none()
             && self.list.query.is_empty()
@@ -256,6 +273,7 @@ impl Desktop {
                     || !o.values(cx).is_ok_and(|v| v == *saved.extra)
                     || a.percent != self.store.transparency()
                     || a.sounds != self.store.sounds_enabled()
+                    || a.effects != saved.extra.effects
             }
             _ => true,
         };
@@ -532,7 +550,20 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{Duration, IdleWindow, Instant};
+    use super::{Controller, Duration, IdleWindow, Instant};
+
+    #[test]
+    fn brief_activation_between_polls_restarts_the_entire_quiet_period() {
+        let mut updater = Controller::default();
+        let now = Instant::now();
+        assert!(!updater.quiet.advance(true, now));
+        assert!(!updater.quiet.advance(true, now + Duration::from_secs(59)));
+        updater.interrupt_idle();
+        assert!(!updater.quiet.advance(true, now + Duration::from_secs(60)));
+        assert!(!updater.quiet.advance(true, now + Duration::from_secs(119)));
+        assert!(updater.quiet.advance(true, now + Duration::from_secs(120)));
+    }
+
     #[test]
     fn an_interruption_requires_a_fresh_minute_in_the_background() {
         let now = Instant::now();

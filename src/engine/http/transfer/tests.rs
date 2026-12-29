@@ -176,12 +176,18 @@ async fn rebind_requires_same_effective_url_strong_tag_and_intact_local_bytes() 
     let server = tokio::spawn(reply(listener, &[PROBE, REDIRECT, PROBE, REDIRECT, PROBE]));
     // The first URL presents the same ETag but did not resolve to the original
     // resource. A second probe resolves correctly but the local file was edited.
-    assert!(!rebind_checkpoint(&client, old, &new, part).await?);
+    let conflict = rebind_checkpoint(&client, old, &new, "sample.bin", part)
+        .await
+        .expect_err("unrelated resource");
+    assert!(conflict.is::<SourceConflict>());
     std::fs::write(part, b"xx")?;
-    assert!(!rebind_checkpoint(&client, old, &new, part).await?);
+    let conflict = rebind_checkpoint(&client, old, &new, "sample.bin", part)
+        .await
+        .expect_err("modified staging file");
+    assert!(conflict.is::<SourceConflict>());
     assert_eq!(std::fs::read(checkpoint(part))?, prior);
     std::fs::write(part, b"ab")?;
-    assert!(rebind_checkpoint(&client, old, &new, part).await?);
+    assert!(rebind_checkpoint(&client, old, &new, "sample.bin", part).await?);
     assert_eq!(
         Layout::load(part).expect("rebound").identity,
         entity.fingerprint(&new)
@@ -517,6 +523,150 @@ async fn reply(listener: TcpListener, replies: &[&str]) -> std::io::Result<()> {
         read_request(&mut socket).await?;
         socket.write_all(response.as_bytes()).await?;
         socket.shutdown().await?;
+    }
+    Ok(())
+}
+
+const EXPIRED_PAGE: &str = "HTTP/1.1 200 OK\r\nContent-Type: TeXt/HtMl; charset=utf-8\r\nContent-Length: 17\r\nConnection: close\r\n\r\n<html>gone</html>";
+const STABLE_PROBE: &str = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-0/8\r\nETag: \"stable\"\r\nContent-Length: 1\r\nConnection: close\r\n\r\na";
+
+#[tokio::test]
+async fn binary_link_rejects_a_successful_html_page_without_exposing_the_url() -> Result<()> {
+    const REDIRECT: &str = "HTTP/1.1 302 Found\r\nLocation: /login?key=secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    const PAGE_PROBE: &str = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-0/8\r\nContent-Type: application/xhtml+xml\r\nETag: \"stable\"\r\nContent-Length: 1\r\nConnection: close\r\n\r\n<";
+    for (path, replies) in [
+        (".iso?sig=secret", &[EXPIRED_PAGE][..]),
+        ("%2EZIP?sig=secret", &[REDIRECT, EXPIRED_PAGE][..]),
+        ("?filename=archive.7z&sig=secret", &[EXPIRED_PAGE][..]),
+        (".torrent", &[PAGE_PROBE][..]),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let (_dir, mut job, mut ctl, _tx) = fixture(&listener)?;
+        job.source.push_str(path);
+        let client = client_builder().no_proxy().build()?;
+        let server = tokio::spawn(reply(listener, replies));
+        let error = timeout(Duration::from_secs(4), attempt(&client, &job, &mut ctl))
+            .await?
+            .expect_err("unexpected page accepted as file");
+        server.await??;
+        let reason = format!("{error:#}");
+        assert!(
+            reason.contains("网页") && !reason.contains("secret") && !reason.contains("127.0.0.1"),
+            "{reason}"
+        );
+        assert_eq!(std::fs::metadata(&job.part)?.len(), 0);
+        assert!(!checkpoint(&job.part).exists());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn expired_binary_response_keeps_verified_prefix_and_map_across_fallbacks() -> Result<()> {
+    const UNVALIDATED: &str = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-0/8\r\nContent-Length: 1\r\nConnection: close\r\n\r\na";
+    const RANGE_DENIED: &str =
+        "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    const PAGE_CHUNK: &str = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 2-7/8\r\nContent-Type: text/html\r\nContent-Length: 6\r\nETag: \"stable\"\r\nConnection: close\r\n\r\n<html>";
+    for replies in [
+        &[EXPIRED_PAGE][..],
+        &[UNVALIDATED, EXPIRED_PAGE][..],
+        &[STABLE_PROBE, EXPIRED_PAGE][..],
+        &[STABLE_PROBE, PAGE_CHUNK][..],
+        &[STABLE_PROBE, RANGE_DENIED, EXPIRED_PAGE][..],
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let (_dir, mut job, ctl, _tx) = fixture(&listener)?;
+        job.source.push_str(".iso?sig=secret");
+        job.network.retries = 0;
+        let entity = Entity {
+            url: Url::parse(&job.source)?,
+            total: 8,
+            tag: HeaderValue::from_static("\"stable\""),
+        };
+        let mut layout = Layout::new(8, 1, entity.fingerprint(&job.source));
+        layout.segments[0].next = 2;
+        layout.segments[0].digest = Sha256::digest(b"ab").into();
+        let part = job.part.clone();
+        std::fs::write(&part, b"ab")?;
+        let map = checkpoint(&part);
+        layout.persist(map.clone()).await?;
+        let previous = std::fs::read(&map)?;
+        let counters = ctl.progress.clone();
+        counters.done.store(2, Relaxed);
+        counters.total.store(8, Relaxed);
+        let server = tokio::spawn(reply(listener, replies));
+        let client = client_builder().no_proxy().build()?;
+        let err = timeout(Duration::from_secs(5), download(client, job, ctl))
+            .await?
+            .expect_err("web page replaced a partial ISO");
+        server.await??;
+        assert!(err.to_string().contains("网页"), "{err:#}");
+        assert_eq!(std::fs::read(&part)?, b"ab");
+        assert_eq!(std::fs::read(&map)?, previous);
+        assert_eq!(counters.done.load(Relaxed), 2);
+        assert_eq!(counters.total.load(Relaxed), 8);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn replacement_rejects_html_for_a_binary_even_with_a_ticket_url() -> Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let (_dir, job, _ctl, _tx) = fixture(&listener)?;
+    let old = format!("{}.iso", job.source);
+    let new = format!("{}?token=secret", job.source);
+    let client = client_builder().no_proxy().build()?;
+    let server = tokio::spawn(reply(listener, &[EXPIRED_PAGE, EXPIRED_PAGE]));
+    for (source, filename) in [
+        (old.as_str(), "download"),
+        (job.source.as_str(), "custom.iso"),
+    ] {
+        let err = rebind_checkpoint(&client, source, &new, filename, &job.part)
+            .await
+            .expect_err("must abort the URL change instead of clearing its checkpoint");
+        assert!(err.to_string().contains("网页") && !format!("{err:#}").contains("secret"));
+    }
+    server.await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn explicit_filename_guards_opaque_download_without_blocking_preview() -> Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let (_dir, job, mut ctl, _tx) = fixture(&listener)?;
+    Arc::get_mut(&mut ctl.progress).unwrap().expected_binary = binary_name("我的备份.ZiP");
+    let server = tokio::spawn(reply(listener, &[EXPIRED_PAGE, EXPIRED_PAGE]));
+    let client = client_builder().no_proxy().build()?;
+    let preview = range_probe(&client, Url::parse(&job.source)?).await?;
+    assert_eq!(preview.status(), StatusCode::OK);
+    drop(preview);
+    let err = attempt(&client, &job, &mut ctl)
+        .await
+        .expect_err("target filename must survive an opaque URL");
+    assert!(err.to_string().contains("网页"));
+    server.await??;
+    assert_eq!(std::fs::metadata(&job.part)?.len(), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn intended_html_and_binary_with_generic_or_missing_type_still_download() -> Result<()> {
+    const RAW: &str = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc";
+    const GENERIC: &str = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc";
+    for (path, response, expected) in [
+        (".html", EXPIRED_PAGE, "<html>gone</html>"),
+        (".html?from=file.zip", EXPIRED_PAGE, "<html>gone</html>"),
+        (".iso", RAW, "abc"),
+        (".zip", GENERIC, "abc"),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let (_dir, mut job, ctl, _tx) = fixture(&listener)?;
+        job.source.push_str(path);
+        let part = job.part.clone();
+        let server = tokio::spawn(async move { reply(listener, &[response]).await });
+        let client = client_builder().no_proxy().build()?;
+        assert!(timeout(Duration::from_secs(4), download(client, job, ctl)).await??);
+        server.await??;
+        assert_eq!(std::fs::read(&part)?, expected.as_bytes());
     }
     Ok(())
 }

@@ -24,7 +24,7 @@ fn start(root: &Path, dir: &Path, old_hash: &str) -> Result<Child> {
         .env_remove(HANDOFF)
         .env(PROBE, format!("{id}:{old_hash}"))
         .spawn()
-        .context("无法重启 Peregrine Falcon")
+        .context("无法重启 Paperwing")
 }
 
 pub(super) fn restart_previous(root: &Path, dir: &Path, old_hash: &str) -> Result<()> {

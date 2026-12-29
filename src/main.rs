@@ -39,7 +39,7 @@ use std::{
 use storage::Store;
 use ui::Desktop;
 
-const TITLE: &str = "Peregrine Falcon";
+const TITLE: &str = "Paperwing";
 fn display_version(value: &str) -> &str {
     if value.split('.').count() == 3 && value.bytes().all(|c| c.is_ascii_digit() || c == b'.') {
         value.strip_suffix(".0").unwrap_or(value)
@@ -76,7 +76,7 @@ fn lock_profile(directory: &Path) -> Result<File> {
         .open(directory.join("profile.lock"))
         .context("无法打开数据目录锁")?;
     lock.try_lock()
-        .context("此数据目录已在使用，请切换到已打开的 Peregrine Falcon 窗口")?;
+        .with_context(|| format!("此数据目录已在使用，请切换到已打开的 {TITLE} 窗口"))?;
     Ok(lock)
 }
 
@@ -98,10 +98,11 @@ fn launch() -> Result<()> {
         if let Some(arg) = std::env::args_os().nth(1)
             && !arg.to_string_lossy().starts_with("chrome-extension://")
         {
-            anyhow::bail!("Peregrine Falcon 正在安装更新，请在重新打开后再添加链接");
+            anyhow::bail!("{TITLE} 正在安装更新，请在重新打开后再添加链接");
         }
         return Ok(());
     }
+    // Keep the existing profile, download state and single-instance lock across the rename.
     let dir = std::env::var_os("PEREGRINE_HOME")
         .map(PathBuf::from)
         .or_else(|| dirs::data_local_dir().map(|d| d.join("PeregrineFalcon")))
@@ -151,7 +152,7 @@ fn launch() -> Result<()> {
     let (commands, input) = mpsc::channel();
     let (output, events) = mpsc::channel();
     let worker = thread::Builder::new()
-        .name("peregrine-falcon-manager".into())
+        .name("paperwing-manager".into())
         .spawn(move || session::run(dir, store, input, output))?;
     let sender = commands.clone();
     let args = std::env::args_os()
@@ -195,7 +196,7 @@ fn launch() -> Result<()> {
                     }),
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_min_size: Some(size(px(860.), px(560.))),
-                    app_id: Some("peregrine-falcon.desktop".into()),
+                    app_id: Some("paperwing.desktop".into()),
                     ..Default::default()
                 },
                 move |window, cx| {
@@ -251,8 +252,21 @@ mod tests {
         for name in [
             "icons/download.svg",
             "app.png",
-            "falcon.png",
-            "empty.svg",
+            "paperwing.svg",
+            "paper-inbox.svg",
+            "paper-letter.svg",
+            "paper-pocket.svg",
+            "paper-down.svg",
+            "paper-finished.svg",
+            "paper-bin.svg",
+            "paper-lid.svg",
+            "paper-full.svg",
+            "paper-search.svg",
+            "sprig.svg",
+            "vine.svg",
+            "ice.svg",
+            "refraction.svg",
+            "flight-reflection.svg",
             "video.svg",
             "document.svg",
         ] {

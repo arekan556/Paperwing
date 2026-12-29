@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="104" height="104" viewBox="0 0 104 104">
+  <defs>
+    <linearGradient id="pfa-ice" x1=".2" y1="0" x2=".68" y2="1">
+      <stop stop-color="#cff1ff"/>
+      <stop offset=".32" stop-color="#8cccff"/>
+      <stop offset=".74" stop-color="#4da1ff"/>
+      <stop offset="1" stop-color="#1975ff"/>
+    </linearGradient>
+    <linearGradient id="pfa-blue" x1=".25" y1="0" x2=".75" y2="1">
+      <stop stop-color="#69bcff"/>
+      <stop offset=".4" stop-color="#2d8bff"/>
+      <stop offset=".87" stop-color="#065aff"/>
+      <stop offset="1" stop-color="#0a38da"/>
+    </linearGradient>
+    <linearGradient id="pfa-edge" x1=".15" y1=".1" x2="1" y2=".78">
+      <stop stop-color="#50b9ff"/>
+      <stop offset=".45" stop-color="#0f73fc"/>
+      <stop offset="1" stop-color="#002dc7"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#pfa-blue)" d="m5.3 26.7 68.6-20.1 16.8 6 .1 6.8-69.6 19.2L6.6 33Z"/>
+  <path fill="url(#pfa-ice)" d="m5.3 26.7 68.6-20.1 16.8 6-70.2 19.6Z"/>
+  <path fill="#bbecff" opacity=".66" d="M5.3 26.7 73.9 6.6 20.5 32.2Z"/>
+  <path fill="url(#pfa-edge)" d="m20.5 32.2 70.2-19.6.1 6.8-69.6 19.2Z"/>
+  <path fill="url(#pfa-ice)" d="m30.5 21.6-.3-10.9 24.5-8.1 6.6 2.8.6 7.3-5.5 1.6-.5-4.9-18.8 6.2.2 4Z"/>
+  <path fill="url(#pfa-blue)" d="m36.7 13.2 24.6-7.8.6 7.3-5.5 1.6-.5-4.9-15.4 5 .3 4.1-3.5 1.1Z"/>
+  <path fill="none" stroke="#f8ffff" stroke-linejoin="round" stroke-width="1.45" d="M30.5 21.6 30.2 10.7l24.5-8.1 6.6 2.8-24.6 7.8.6 6.4M30.4 19.3 5.3 26.7l15.2 5.5 70.2-19.6-16.8-6-12.2 3.6"/>
+</svg>

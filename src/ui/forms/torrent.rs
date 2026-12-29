@@ -2,7 +2,7 @@
 use super::*;
 use crate::model::Submission;
 use anyhow::{Context as _, ensure};
-use gpui_component::{scroll::Scrollbar, tooltip::Tooltip};
+use gpui_component::scroll::Scrollbar;
 use std::{path::Path, rc::Rc};
 
 pub(super) struct Preview {
@@ -19,10 +19,61 @@ pub(super) enum State {
     Ready(Selection),
 }
 
+/// Cancelling drops only this draft. The preview uses the task GID as its key.
+pub(in crate::ui) struct Reselect {
+    pub(super) preview: Preview,
+    original_source: String,
+    pub(super) error: Option<String>,
+}
+
+impl Reselect {
+    fn new(task: &Task) -> Self {
+        Self {
+            preview: Preview {
+                source: task.gid.as_str().into(),
+                multiple: false,
+                state: State::Loading,
+            },
+            original_source: task.source.clone(),
+            error: None,
+        }
+    }
+
+    fn resolve(
+        &mut self,
+        token: &Rc<str>,
+        result: Result<Vec<(usize, String, u64, bool)>>,
+    ) -> bool {
+        if !Rc::ptr_eq(&self.preview.source, token) || !matches!(self.preview.state, State::Loading)
+        {
+            return false;
+        }
+        self.preview.state = match result {
+            Ok(rows) => State::Ready(Selection::from_rows(rows)),
+            Err(error) => State::Failed(panels::error_summary(&error.to_string())),
+        };
+        true
+    }
+
+    fn command(&self, task: &Task) -> Result<Command> {
+        ensure!(
+            task.gid == self.preview.source.as_ref() && task.source == self.original_source,
+            "任务已变更，请重新打开文件列表"
+        );
+        let State::Ready(list) = &self.preview.state else {
+            anyhow::bail!("请先读取文件列表");
+        };
+        Ok(Command::SelectFiles {
+            gid: task.gid.clone(),
+            files: list.task_files(&task.source)?,
+        })
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Selection {
-    // Local torrents use visible row numbers. Magnets use protocol indices,
-    // which can skip hidden padding files. Share names when reopening a draft.
+    // Only local torrent admission uses visible row numbers. Existing tasks
+    // and magnets use protocol indices, which can skip hidden padding files.
     files: Rc<[(usize, String, u64)]>,
     selected: Vec<bool>,
     count: usize,
@@ -77,6 +128,109 @@ pub(super) fn apply_selection(tasks: &mut [Submission], preview: Option<&Preview
 }
 
 impl Desktop {
+    pub(in crate::ui) fn open_reselect(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.motion.closing.is_some() {
+            return;
+        }
+        let Some(task) = self
+            .details
+            .as_deref()
+            .filter(|gid| gid.starts_with("bt-") && self.store.live(gid))
+            .and_then(|gid| self.store.tasks().iter().find(|t| t.gid == gid))
+            .filter(|t| t.status != Status::Removed)
+            .cloned()
+        else {
+            self.message("任务已移除，无法选择文件", true, cx);
+            return;
+        };
+        let draft = Reselect::new(&task);
+        let token = draft.preview.source.clone();
+        let profile = self.profile.clone();
+        self.bt_reselect = Some(draft);
+        self.focus.focus(w);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { crate::engine::bt::selection_for_task(&profile, &task) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(draft) = &mut this.bt_reselect
+                    && draft.resolve(&token, result)
+                {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn finish_reselect(&mut self, save: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.motion.closing.is_some() {
+            return;
+        }
+        if !save {
+            self.bt_reselect = None;
+            self.focus.focus(w);
+            cx.notify();
+            return;
+        }
+        let Some(draft) = &mut self.bt_reselect else {
+            return;
+        };
+        if !draft.preview.can_submit() {
+            return;
+        }
+        let command = self
+            .details
+            .as_deref()
+            .filter(|gid| self.store.live(gid))
+            .and_then(|gid| self.store.tasks().iter().find(|t| t.gid == gid))
+            .filter(|t| t.status != Status::Removed)
+            .context("任务已移除，无法保存选择")
+            .and_then(|task| draft.command(task));
+        match command {
+            Ok(command) => {
+                if self.dispatch(command, cx) {
+                    self.dismiss_now(w, cx);
+                }
+            }
+            Err(error) => {
+                draft.error = Some(panels::error_summary(&error.to_string()));
+                cx.notify();
+            }
+        }
+    }
+
+    pub(in crate::ui) fn reselect_key(
+        &mut self,
+        key: &str,
+        ctrl: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(draft) = &mut self.bt_reselect else {
+            return false;
+        };
+        match key {
+            "escape" => self.finish_reselect(false, w, cx),
+            "enter" if ctrl => self.finish_reselect(true, w, cx),
+            "a" if ctrl => {
+                if let State::Ready(list) = &mut draft.preview.state
+                    && !list.all_selected()
+                {
+                    list.toggle(None);
+                    draft.error = None;
+                    cx.notify();
+                }
+            }
+            _ => return true,
+        }
+        w.prevent_default();
+        cx.stop_propagation();
+        true
+    }
+
     pub(super) fn refresh_torrent(&mut self, cx: &mut Context<Self>) {
         let Some(Form {
             fields: Fields::New { links, .. },
@@ -164,18 +318,25 @@ impl Desktop {
     }
 
     fn toggle_file(&mut self, source: &Rc<str>, index: Option<usize>, cx: &mut Context<Self>) {
-        let Some(form) = self.form.as_mut().filter(|f| f.pending.is_none()) else {
+        let (preview, error) = if let Some(draft) = &mut self.bt_reselect {
+            (Some(&mut draft.preview), &mut draft.error)
+        } else if let Some(form) = self.form.as_mut().filter(|f| f.pending.is_none()) {
+            (
+                form.magnets.active.as_mut().or(form.torrent.as_mut()),
+                &mut form.error,
+            )
+        } else {
             return;
         };
         if let Some(Preview {
             source: active,
             state: State::Ready(list),
             ..
-        }) = form.magnets.active.as_mut().or(form.torrent.as_mut())
+        }) = preview
             && Rc::ptr_eq(active, source)
         {
             list.toggle(index);
-            form.error = None;
+            *error = None;
             cx.notify();
         }
     }
@@ -271,6 +432,20 @@ impl Selection {
             .collect()
     }
 
+    fn task_files(&self, source: &str) -> Result<Option<Vec<usize>>> {
+        ensure!(self.size > 0, "请至少选择一个非空文件");
+        // SelectFiles replaces the old so= filter. None requests all files
+        // without expanding a potentially huge magnet URI.
+        if self.all_selected() {
+            return Ok(None);
+        }
+        let indices = self.indices();
+        if source.starts_with("magnet:") {
+            crate::engine::bt::selected_source(source, &indices)?;
+        }
+        Ok(Some(indices))
+    }
+
     pub(super) fn summary(&self) -> String {
         format!(
             "已选 {} / {} 项 · {}",
@@ -322,9 +497,14 @@ impl Selection {
                     source,
                     ..
                 }) = this
-                    .form
+                    .bt_reselect
                     .as_ref()
-                    .and_then(|f| f.magnets.active.as_ref().or(f.torrent.as_ref()))
+                    .map(|draft| &draft.preview)
+                    .or_else(|| {
+                        this.form
+                            .as_ref()
+                            .and_then(|f| f.magnets.active.as_ref().or(f.torrent.as_ref()))
+                    })
                 else {
                     return vec![];
                 };
@@ -337,6 +517,7 @@ impl Selection {
         .track_scroll(self.scroll.clone())
         .size_full();
         let summary = row()
+            .flex_shrink_0()
             .gap(px(9.))
             .text_color(rgb(0x425370))
             .when(size == 0, |d| {
@@ -394,7 +575,13 @@ impl Selection {
                                     .file_name()
                                     .unwrap_or_default()
                                     .to_string_lossy();
-                                el.child(format!("其他种子下载全部 · {name}"))
+                                el.child(
+                                    filename::label(
+                                        "multi-torrent-name",
+                                        &format!("其他种子下载全部 · {name}"),
+                                    )
+                                    .w_full(),
+                                )
                             }),
                     )
                     .child(summary),
@@ -432,21 +619,99 @@ impl Selection {
                 if self.selected[i] { 0x728db5 } else { 0x97a6bb },
             ))
             .text_color(rgb(if self.selected[i] { INK } else { GRAY }))
-            .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+            .child(filename::line(name).flex_1())
             .child(
                 div()
+                    .flex_shrink_0()
                     .text_size(px(12.))
                     .text_color(rgb(GRAY))
                     .child(bytes(*len)),
             )
-            .tooltip(move |w, cx| Tooltip::new(title.clone()).max_w(px(540.)).build(w, cx))
+            .tooltip(move |w, cx| filename::tip(&title, w, cx))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_file(&source, Some(i), cx)))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Preview, Result, Selection, State, apply_selection, parse_submissions, target};
+    use super::{
+        Command, Preview, Reselect, Result, Selection, State, Task, apply_selection,
+        parse_submissions, target,
+    };
+
+    const MAGNET: &str = "magnet:?xt=urn:btih:636c524239ee237a751a42ebed9e17e0dd1bb584&so=2";
+
+    #[test]
+    fn bt_reselect_cancelled_read_cannot_replace_a_reopened_draft() -> Result<()> {
+        let mut task = Task {
+            gid: "bt-existing".into(),
+            source: MAGNET.into(),
+            ..Default::default()
+        };
+        let rows = || {
+            vec![
+                (0, "空白".into(), 0, false),
+                (2, "目录/正片".into(), 10, true),
+            ]
+        };
+        let stale = Reselect::new(&task).preview.source;
+        let mut next = Reselect::new(&task);
+        assert!(!next.resolve(&stale, Ok(rows())));
+        assert!(next.command(&task).is_err());
+        let current = next.preview.source.clone();
+        assert!(next.resolve(&current, Ok(rows())));
+        assert!(matches!(
+            next.command(&task)?,
+            Command::SelectFiles { gid, files } if gid == "bt-existing" && files == Some(vec![2])
+        ));
+        assert!(!next.resolve(&current, Err(anyhow::anyhow!("已过期"))));
+        task.source = MAGNET.replace("so=2", "so=0");
+        assert!(next.command(&task).is_err());
+        task.source = MAGNET.to_owned();
+        task.gid = "bt-another".into();
+        assert!(next.command(&task).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn bt_reselect_preserves_wire_indices_and_treats_all_as_unrestricted() -> Result<()> {
+        let original = Selection::from_rows([
+            (0, "说明".into(), 12, false),
+            (2, "正片".into(), 500, true),
+            (5, "字幕".into(), 25, false),
+        ]);
+        let mut draft = original.clone();
+        draft.toggle(Some(2));
+        assert_eq!(draft.task_files(MAGNET)?, Some(vec![2, 5]));
+        draft.toggle(Some(1));
+        assert_eq!(draft.task_files(MAGNET)?, Some(vec![5]));
+        assert_eq!(draft.task_files("local.torrent")?, Some(vec![5]));
+        draft.toggle(None);
+        assert_eq!(draft.task_files(MAGNET)?, None);
+        assert_eq!(draft.task_files("local.torrent")?, None);
+        assert_eq!(original.task_files(MAGNET)?, Some(vec![2]));
+        Ok(())
+    }
+
+    #[test]
+    fn bt_reselect_cannot_turn_zero_bytes_or_too_many_magnet_files_into_download_all() -> Result<()>
+    {
+        let mut draft =
+            Selection::from_rows([(0, "空白".into(), 0, true), (2, "正片".into(), 500, true)]);
+        draft.toggle(Some(1));
+        assert!(draft.task_files(MAGNET).is_err());
+        draft.toggle(Some(0));
+        assert!(draft.task_files("local.torrent").is_err());
+
+        let mut large = Selection::from_rows((0..4098).map(|i| (i, i.to_string(), 1, true)));
+        assert_eq!(large.task_files(MAGNET)?, None);
+        large.toggle(Some(0));
+        assert!(large.task_files(MAGNET).is_err());
+        assert_eq!(large.task_files("local.torrent")?.unwrap().len(), 4097);
+        large.toggle(Some(1));
+        assert_eq!(large.task_files(MAGNET)?.unwrap().len(), 4096);
+        Ok(())
+    }
 
     fn path(name: &str) -> String {
         std::env::temp_dir().join(name).display().to_string()

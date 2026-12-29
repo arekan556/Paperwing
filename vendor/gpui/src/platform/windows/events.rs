@@ -57,9 +57,18 @@ impl WindowsWindowInner {
             WM_MOUSEMOVE => self.handle_mouse_move_msg(handle, lparam, wparam),
             WM_MOUSELEAVE | WM_NCMOUSELEAVE => self.handle_mouse_leave_msg(),
             WM_NCMOUSEMOVE => self.handle_nc_mouse_move_msg(handle, lparam),
-            // Treat double click as a second single click, since we track the double clicks ourselves.
-            // If you don't interact with any elements, this will fall through to the windows default
-            // behavior of toggling whether the window is maximized.
+            // A custom drag region is not a system-drawn caption. Only
+            // consume its double click when this window can be maximized.
+            WM_NCLBUTTONDBLCLK
+                if self.hide_title_bar
+                    && wparam.0 == HTCAPTION as usize
+                    && unsafe { GetWindowLongW(handle, GWL_STYLE) } as u32 & WS_MAXIMIZEBOX.0
+                        != 0 =>
+            {
+                self.toggle_zoom();
+                Some(0)
+            }
+            // GPUI counts clicks on the remaining controls itself.
             WM_NCLBUTTONDBLCLK | WM_NCLBUTTONDOWN => {
                 self.handle_nc_mouse_down_msg(handle, MouseButton::Left, wparam, lparam)
             }
@@ -1009,6 +1018,13 @@ impl WindowsWindowInner {
         lparam: LPARAM,
     ) -> Option<isize> {
         let mut lock = self.state.borrow_mut();
+        // A custom caption can consume the release. Retire the matching press
+        // before callbacks so it cannot leak into a later non-client event.
+        let last_pressed = if button == MouseButton::Left {
+            lock.nc_button_pressed.take()
+        } else {
+            None
+        };
         if let Some(mut func) = lock.callbacks.input.take() {
             let scale_factor = lock.scale_factor;
             drop(lock);
@@ -1034,21 +1050,14 @@ impl WindowsWindowInner {
             drop(lock);
         }
 
-        let last_pressed = self.state.borrow_mut().nc_button_pressed.take();
-        if button == MouseButton::Left
-            && let Some(last_pressed) = last_pressed
-        {
+        if let Some(last_pressed) = last_pressed {
             let handled = match (wparam.0 as u32, last_pressed) {
                 (HTMINBUTTON, HTMINBUTTON) => {
                     unsafe { ShowWindowAsync(handle, SW_MINIMIZE).ok().log_err() };
                     true
                 }
                 (HTMAXBUTTON, HTMAXBUTTON) => {
-                    if self.state.borrow().is_maximized() {
-                        unsafe { ShowWindowAsync(handle, SW_NORMAL).ok().log_err() };
-                    } else {
-                        unsafe { ShowWindowAsync(handle, SW_MAXIMIZE).ok().log_err() };
-                    }
+                    self.toggle_zoom();
                     true
                 }
                 (HTCLOSE, HTCLOSE) => {
@@ -1199,12 +1208,14 @@ impl WindowsWindowInner {
     #[inline]
     fn draw_window(&self, handle: HWND, force_render: bool) -> Option<isize> {
         let mut request_frame = self.state.borrow_mut().callbacks.request_frame.take()?;
+        // Consume only the paint we're about to handle. Keep any invalidation
+        // arriving while layout, GPU submission or Present is in progress.
+        unsafe { ValidateRect(Some(handle), None).ok().log_err() };
         request_frame(RequestFrameOptions {
             require_presentation: false,
             force_render,
         });
         self.state.borrow_mut().callbacks.request_frame = Some(request_frame);
-        unsafe { ValidateRect(Some(handle), None).ok().log_err() };
         Some(0)
     }
 

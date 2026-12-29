@@ -1,8 +1,52 @@
 use super::motion::{Frame, Hot};
 use super::*;
 use gpui_component::tooltip::Tooltip;
+use std::rc::Rc;
 
-const MUTED: u32 = 0x526a88;
+/// The journal publishes an immutable snapshot. Repaint can happen hundreds
+/// of times before another snapshot, search, selection or sort arrives.
+pub(super) struct RowsView {
+    tab: Tab,
+    sort: Sort,
+    query: String,
+    selection: u64,
+    rows: Rc<[usize]>,
+    counts: crate::list::Counts,
+    actions: crate::list::Actions,
+    trash_ids: Vec<String>,
+}
+
+impl RowsView {
+    fn matches(&self, list: &ListState) -> bool {
+        self.tab == list.tab
+            && self.sort == list.sort
+            && self.query == list.query
+            && self.selection == list.selection_revision()
+    }
+    fn new(list: &ListState, tasks: &[Task]) -> Self {
+        let rows = list.visible(tasks);
+        let counts = list.counts(tasks);
+        let actions = list.actions(tasks, &rows);
+        let trash_ids =
+            if list.tab == Tab::Trash && !list.has_query() && actions.selected.is_empty() {
+                rows.iter().map(|&i| tasks[i].gid.clone()).collect()
+            } else {
+                vec![]
+            };
+        Self {
+            tab: list.tab,
+            sort: list.sort,
+            query: list.query.clone(),
+            selection: list.selection_revision(),
+            rows: rows.into(),
+            counts,
+            actions,
+            trash_ids,
+        }
+    }
+}
+
+const MUTED: u32 = 0x4c6081;
 
 fn tool(id: &'static str, glyph: &'static str, label: &'static str) -> Stateful<Div> {
     row()
@@ -10,13 +54,12 @@ fn tool(id: &'static str, glyph: &'static str, label: &'static str) -> Stateful<
         .gap(px(6.))
         .h(px(32.))
         .px(px(9.))
-        .rounded_full()
+        .rounded(px(9.))
         .relative()
         .bg(glass::clear())
         .border_1()
-        .border_color(rgba(0xffffffbb))
-        .shadow(glass::soft_shadow())
-        .child(glass::rim(15., 0.7))
+        .border_color(rgba(0x7390c12c))
+        .child(glass::rim(8., 0.6))
         .text_color(rgb(MUTED))
         .text_size(px(13.))
         .cursor_pointer()
@@ -31,6 +74,7 @@ fn tool(id: &'static str, glyph: &'static str, label: &'static str) -> Stateful<
 fn link(id: &'static str, label: &'static str, glyph: &'static str) -> Stateful<Div> {
     row()
         .id(id)
+        .flex_shrink_0()
         .gap(px(6.))
         .rounded_full()
         .h(px(34.))
@@ -43,19 +87,25 @@ fn link(id: &'static str, label: &'static str, glyph: &'static str) -> Stateful<
 }
 
 impl Desktop {
-    fn tools(&self, visible: &[usize], cx: &mut Context<Self>) -> Div {
-        let tasks = self.store.tasks();
-        let crate::list::Actions {
-            selected,
-            pause,
-            resume,
-        } = self.list.actions(tasks, visible);
-        let count = selected.len();
+    fn rows_view(&mut self) -> Rc<RowsView> {
+        if let Some(ref cached) = self.rows_view
+            && cached.matches(&self.list)
+        {
+            return cached.clone();
+        }
+        let fresh = Rc::new(RowsView::new(&self.list, self.store.tasks()));
+        self.rows_view = Some(fresh.clone());
+        fresh
+    }
+
+    fn tools(&self, view: &Rc<RowsView>, cx: &mut Context<Self>) -> Div {
+        let visible = &view.rows;
+        let count = view.actions.selected.len();
         let trash = self.list.tab == Tab::Trash;
         let title = if count > 0 {
             format!("已选 {count} 项")
         } else {
-            self.list.tab.label().to_string()
+            format!("共 {} 项", visible.len())
         };
         let bar = row()
             .flex_shrink_0()
@@ -65,7 +115,7 @@ impl Desktop {
             .pr(px(12.))
             .gap(px(4.))
             .when(!visible.is_empty(), |d| {
-                d.border_b_1().border_color(rgba(0x6893c32e))
+                d.border_b_1().border_color(rgba(0x6385b924))
             });
         let bar = bar.when(!visible.is_empty(), |d| {
             d.child(
@@ -104,28 +154,15 @@ impl Desktop {
         let mut bar = bar
             .child(
                 div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(19.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(0x435674))
+                    .text_size(px(14.))
                     .child(title),
             )
-            .when(count == 0 && !visible.is_empty(), |d| {
-                d.child(
-                    row()
-                        .justify_center()
-                        .min_w(px(24.))
-                        .h(px(22.))
-                        .ml(px(4.))
-                        .px(px(6.))
-                        .rounded(px(7.))
-                        .bg(rgb(PALE))
-                        .text_size(px(12.))
-                        .text_color(rgb(BLUE))
-                        .child(visible.len().to_string()),
-                )
-            })
             .child(div().w(px(13.)));
         if !visible.is_empty() && !trash {
-            if !resume.is_empty() {
+            if !view.actions.resume.is_empty() {
+                let view = view.clone();
                 bar = bar.child(
                     tool(
                         "resume",
@@ -133,11 +170,12 @@ impl Desktop {
                         if count > 0 { "继续" } else { "全部继续" },
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.dispatch(Command::Resume(resume.clone()), cx);
+                        this.dispatch(Command::Resume(view.actions.resume.clone()), cx);
                     })),
                 );
             }
-            if !pause.is_empty() {
+            if !view.actions.pause.is_empty() {
+                let view = view.clone();
                 bar = bar.child(
                     tool(
                         "pause",
@@ -145,30 +183,31 @@ impl Desktop {
                         if count > 0 { "暂停" } else { "全部暂停" },
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.dispatch(Command::Pause(pause.clone()), cx);
+                        this.dispatch(Command::Pause(view.actions.pause.clone()), cx);
                     })),
                 );
             }
         }
         if count > 0 {
             if trash {
-                let restore = selected.clone();
-                bar = bar.child(tool("restore-selected", "undo", "还原").on_click(
-                    cx.listener(move |this, _, _, cx| this.restore(restore.clone(), cx)),
-                ));
+                let view = view.clone();
+                bar = bar.child(
+                    tool("restore-selected", "undo", "还原").on_click(cx.listener(
+                        move |this, _, _, cx| this.restore(view.actions.selected.clone(), cx),
+                    )),
+                );
             }
-            bar = bar.child(tool("delete-selected", "trash", "删除").on_click(
-                cx.listener(move |this, _, w, cx| this.ask_delete(selected.clone(), w, cx)),
+            let view = view.clone();
+            bar = bar.child(
+                tool("delete-selected", "trash", "删除").on_click(cx.listener(
+                    move |this, _, w, cx| this.ask_delete(view.actions.selected.clone(), w, cx),
+                )),
+            );
+        } else if !view.trash_ids.is_empty() {
+            let view = view.clone();
+            bar = bar.child(tool("clear-trash", "trash", "清空回收站").on_click(
+                cx.listener(move |this, _, w, cx| this.ask_delete(view.trash_ids.clone(), w, cx)),
             ));
-        } else if trash && !visible.is_empty() && self.list.query.is_empty() {
-            let ids = visible
-                .iter()
-                .map(|&i| tasks[i].gid.clone())
-                .collect::<Vec<_>>();
-            bar =
-                bar.child(tool("clear-trash", "trash", "清空回收站").on_click(
-                    cx.listener(move |this, _, w, cx| this.ask_delete(ids.clone(), w, cx)),
-                ));
         }
         bar.child(div().flex_1()).when(!visible.is_empty(), |d| {
             d.child(
@@ -196,132 +235,132 @@ impl Desktop {
         })
     }
 
-    fn empty(&self, f: &Frame, scale: f32, cx: &mut Context<Self>) -> Div {
-        let is_search = !self.list.query.trim().is_empty();
-        let (title, desc, glyph) = if is_search {
+    fn empty(&self, f: &Frame, cx: &mut Context<Self>) -> Div {
+        let is_search = self.list.has_query();
+        let (title, desc, art) = if is_search {
             (
                 "没有匹配的任务",
-                "换个关键词试试，或清除当前搜索",
-                Some("search"),
+                "换个关键词，或清除当前搜索",
+                "paper-search.svg",
             )
         } else {
             match self.list.tab {
-                Tab::Trash => (
-                    "回收站是空的",
-                    "移除的任务会保留在这里，可随时还原",
-                    Some("trash"),
+                Tab::All => (
+                    "还没有下载任务",
+                    "粘贴下载链接，或将种子文件拖到这里",
+                    "paper-inbox.svg",
+                ),
+                Tab::Downloading => (
+                    "没有正在下载的文件",
+                    "新建任务后，可以在这里查看进度",
+                    "paper-down.svg",
                 ),
                 Tab::Finished => (
-                    "暂无已完成的任务",
-                    "下载完成后，可以在这里打开文件或查看详情",
-                    Some("check-circle"),
+                    "还没有下载完成的文件",
+                    "完成的文件会出现在这里",
+                    "paper-finished.svg",
+                ),
+                Tab::Trash => (
+                    "这里是空的",
+                    "移入回收站的任务可以在这里还原",
+                    "paper-bin.svg",
                 ),
                 Tab::Category(_) => (
                     "这个分类还没有文件",
                     "新任务会按文件类型自动分类",
-                    Some("file"),
-                ),
-                Tab::Downloading | Tab::All => (
-                    if self.list.tab == Tab::All {
-                        "还没有任务记录"
-                    } else {
-                        "暂无下载任务"
-                    },
-                    "粘贴下载链接，或将种子文件拖到这里",
-                    None,
+                    "paper-full.svg",
                 ),
             }
         };
-        let offset = f.arrow_offset - 4. * f.heat(Hot::Hero) - 2. * f.heat(Hot::Link);
-        let art = if let Some(glyph) = glyph {
-            row()
-                .justify_center()
-                .w(px(270.))
-                .h(px(152.))
-                .child(
-                    row()
-                        .justify_center()
-                        .size(px(136.))
-                        .rounded_full()
-                        .bg(gradient(154., 0xe7f3ff, 0xf6fbff))
-                        .child(
-                            row()
-                                .justify_center()
-                                .size(px(102.))
-                                .rounded_full()
-                                .bg(gradient(155., 0xffffff, 0xd4e9ff))
-                                .border_1()
-                                .border_color(rgb(WHITE))
-                                .shadow(vec![elevation(0x2c6bd328, 6., 16., -3.)])
-                                .child(icon(glyph, 49., 0x388bfc)),
-                        ),
-                )
-                .into_any_element()
+        let (x, y) = f.viewpoint();
+        let heat = f.heat(Hot::Hero);
+        let bump = self.paper.bump();
+        let lift = f.arrow_offset - 3. * heat - 9. * bump;
+        let floating = self.paper.airborne();
+        let (dx, dy) = if floating {
+            (0., 0.)
         } else {
-            // GPUI lays out each image on the physical pixel grid. Blend
-            // adjacent samples to preserve subpixel movement at high Hz.
-            let pixels = offset * scale;
-            let lo = pixels.floor();
-            let mix = pixels - lo;
-            let layer = |name, y| {
-                if name == "falcon.png" {
-                    return artwork(name)
-                        .absolute()
-                        .left(px(46.))
-                        .top(px(y - 12.))
-                        .size(px(178.));
-                }
-                artwork(name)
-                    .absolute()
-                    .left_0()
-                    .top(px(y))
-                    .w(px(270.))
-                    .h(px(162.))
-            };
-            let flying = matches!(self.list.tab, Tab::All | Tab::Downloading);
-            let main = if flying {
-                "falcon.png"
-            } else {
-                "landing-arrow.svg"
-            };
-            watch(div().id("landing"), Hot::Hero, cx)
-                .relative()
-                .flex_shrink_0()
-                .w(px(270.))
-                .h(px(162.))
-                .child(layer(
-                    if flying {
-                        "flight-trail.svg"
-                    } else {
-                        "landing-halo.svg"
-                    },
-                    0.,
-                ))
-                .when(flying, |d| {
-                    d.child(
-                        layer("flight-reflection.svg", 0.)
-                            .opacity((1. + offset * 0.065).clamp(0.42, 1.)),
-                    )
-                })
-                .child(layer(main, lo / scale))
-                .when(mix > 0.001, |d| {
-                    d.child(layer(main, (lo + 1.) / scale).opacity(mix))
-                })
-                .when(!flying, |d| d.child(layer("landing-dock.svg", 0.)))
-                .into_any_element()
+            (4. * x + 3. * bump, lift + 2.5 * y)
         };
+        // The pointer target and the bird's takeoff point stay still while
+        // every painted layer follows the same fractional translation.
+        let offset = point(px(dx), px(dy));
+        let layer = |name| {
+            artwork(name)
+                .absolute()
+                .inset_0()
+                .size_full()
+                .subpixel_offset(offset)
+        };
+        let card = div()
+            .id("paper-art")
+            .absolute()
+            .left(px(58.))
+            .top(px(9.))
+            .size(px(80.))
+            .child(self.paper.marker(paper::Region::Hero))
+            .child(layer(art))
+            .when(art == "paper-inbox.svg", |d| {
+                d.child(
+                    layer("paper-letter.svg")
+                        .subpixel_offset(point(
+                            px(dx),
+                            px(dy - if floating { 0. } else { 7. * heat }),
+                        ))
+                        .opacity(self.paper.letter()),
+                )
+                .child(layer("paper-pocket.svg"))
+            })
+            .when(art == "paper-bin.svg", |d| {
+                d.child(
+                    layer("paper-lid.svg")
+                        .subpixel_offset(point(px(dx), px(dy - 5. * heat - 9. * bump))),
+                )
+            })
+            .when(is_search || self.effects().motion, |d| d.cursor_pointer())
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::play_hero));
+        let art = watch(div().id("landing"), Hot::Hero, cx)
+            .relative()
+            .flex_shrink_0()
+            .w(px(196.))
+            .h(px(112.))
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, w, _| {
+                if !this.motion_enabled(w) || this.modal() {
+                    return;
+                }
+                let size = w.viewport_size();
+                let dx = ev.position.x - (size.width + px(super::chrome::SIDEBAR - 11.)) * 0.5;
+                let dy = ev.position.y - (size.height * 0.5 - px(80.));
+                this.motion.look(dx / px(98.), dy / px(60.));
+                this.clock.after_input(w);
+            }))
+            .child(
+                artwork("flight-reflection.svg")
+                    .absolute()
+                    .left(px(9.))
+                    .top(px(11.))
+                    .subpixel_offset(point(px(-5. * x), px(-1.5 * y)))
+                    .w(px(178.))
+                    .h(px(106.))
+                    .opacity((0.62 + lift * 0.043).clamp(0.20, 0.82)),
+            )
+            .child(card);
         let empty = col()
             .flex_1()
             .w_full()
             .items_center()
             .justify_center()
-            .pb(px(44.))
-            .child(art)
+            .pb(px(8.))
+            .child(art);
+        let words = col()
+            .relative()
+            .items_center()
+            .child(self.paper.marker(paper::Region::Words))
             .child(
                 div()
-                    .mt(px(14.))
+                    .mt(px(13.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(19.))
+                    .text_size(px(18.))
                     .child(title),
             )
             .child(
@@ -331,16 +370,16 @@ impl Desktop {
                     .text_color(rgb(GRAY))
                     .child(desc),
             );
-        if is_search {
-            empty.child(
+        let words = if is_search {
+            words.child(
                 button("clear-search", "清除搜索", false)
                     .mt(px(23.))
-                    .on_click(cx.listener(|this, _, w, cx| this.set_tab(this.list.tab, w, cx))),
+                    .on_click(cx.listener(|this, _, w, cx| this.clear_search(w, cx))),
             )
-        } else if glyph.is_none() {
+        } else if self.list.tab == Tab::All {
             let link = f.heat(Hot::Link);
             let torrent = f.heat(Hot::Torrent);
-            empty.child(
+            words.child(
                 row()
                     .mt(px(24.))
                     .gap(px(13.))
@@ -348,12 +387,12 @@ impl Desktop {
                     .child(
                         watch(row().id("add-link"), Hot::Link, cx)
                             .cursor_pointer()
-                            .rounded_full()
+                            .rounded(px(11.))
                             .relative()
                             .bg(glass::accent())
                             .border_1()
                             .border_color(rgba(0x0959f742))
-                            .child(glass::rim(19., 0.68))
+                            .child(glass::crystal(10., 0.55 + 0.45 * link))
                             .text_color(rgb(WHITE))
                             .shadow(vec![elevation(
                                 0x1565ee38,
@@ -365,11 +404,8 @@ impl Desktop {
                             .h(px(39.))
                             .px(px(19.))
                             .gap(px(7.))
-                            .child(
-                                icon("link", 17., WHITE).with_transformation(
-                                    Transformation::rotate(radians(-0.18 * link)),
-                                ),
-                            )
+                            .min_w(px(110.))
+                            .justify_center()
                             .child("添加链接")
                             .on_click(
                                 cx.listener(|this, _, w, cx| this.open_new(String::new(), w, cx)),
@@ -378,12 +414,12 @@ impl Desktop {
                     .child(
                         watch(row().id("add-torrent"), Hot::Torrent, cx)
                             .cursor_pointer()
-                            .rounded_full()
+                            .rounded(px(11.))
                             .border_1()
                             .relative()
-                            .border_color(rgba(0xffffffdd))
+                            .border_color(rgba(0xffffffcf))
                             .bg(glass::clear())
-                            .child(glass::rim(19., 0.82 + 0.18 * torrent))
+                            .child(glass::crystal(10., 0.72 + 0.27 * torrent))
                             .text_color(rgb(0x365474))
                             .shadow(vec![elevation(
                                 0x2e59872e,
@@ -395,27 +431,33 @@ impl Desktop {
                             .h(px(39.))
                             .px(px(18.))
                             .gap(px(7.))
-                            .child(icon("torrent", 17., BLUE).with_transformation(
-                                Transformation::rotate(radians(0.18 * torrent)),
-                            ))
+                            .min_w(px(110.))
+                            .justify_center()
                             .child("打开种子")
                             .on_click(cx.listener(|this, _, w, cx| this.pick_torrent(w, cx))),
                     ),
             )
         } else {
-            empty
-        }
+            words
+        };
+        empty.child(words)
     }
-    fn footer(&self, cx: &mut Context<Self>) -> Div {
+    fn footer(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let clarity = 1. - glass::frost(self.transparency());
+        let wide = window.viewport_size().width >= px(1160.);
         let speed = |glyph, color, tint, value| {
             row()
+                .flex_shrink_0()
                 .gap(px(8.))
                 .child(
                     row()
                         .justify_center()
                         .size(px(23.))
-                        .rounded(px(7.))
-                        .bg(rgb(tint))
+                        .rounded_full()
+                        .bg(Rgba {
+                            a: 0.67,
+                            ..rgb(tint)
+                        })
                         .child(icon(glyph, 15., color)),
                 )
                 .child(
@@ -427,8 +469,7 @@ impl Desktop {
                         .child(rate(value)),
                 )
         };
-        let down = self.store.tasks().iter().map(|t| t.speed).sum();
-        let up = self.store.tasks().iter().map(|t| t.upload).sum();
+        let (down, up) = self.rates.total();
         let settings = self.store.settings();
         let limited = settings.extra.schedule.limit_now(settings.download_limit) > 0
             || settings.upload_limit > 0;
@@ -442,25 +483,26 @@ impl Desktop {
             .h(px(44.))
             .rounded(px(15.))
             .border_1()
-            .border_color(rgba(0xffffffbd))
-            .bg(glass::tint(146., 0xffffffad, 0xeaf6ff76))
-            .shadow(vec![elevation(0x255a9518, 3., 9., -2.)])
-            .child(glass::rim(14., 0.79))
+            .border_color(rgba(0xffffffef))
+            .bg(glass::control(clarity))
+            .shadow(glass::lift(clarity))
+            .child(glass::crystal(14., clarity))
             .px(px(11.))
             .text_size(px(13.))
             .gap(px(7.))
             .text_color(rgb(MUTED))
             .child(speed("arrow-down", BLUE, 0xe8f3ff, down))
-            .child(div().w(px(13.)))
+            .child(div().w(px(6.)))
             .child(speed("arrow-up", GREEN, 0xe6f8f4, up))
-            .when(self.throughput.len() > 1, |d| {
+            .when(wide && self.rates.throughput.len() >= 6, |d| {
                 d.child(
                     div()
                         .w(px(110.))
-                        .child(panels::speed_chart(&self.throughput, true)),
+                        .min_w(px(12.))
+                        .child(panels::speed_chart(&self.rates.throughput, true)),
                 )
             })
-            .child(div().flex_1())
+            .child(div().flex_1().min_w_0())
             .child(
                 link("limits", if limited { "已限速" } else { "不限速" }, "speed")
                     .on_click(cx.listener(|this, _, w, cx| this.open_settings(w, cx))),
@@ -490,12 +532,12 @@ impl Desktop {
                     .opacity(f.menu)
                     .right(px(62.))
                     .w(px(143.))
-                    .rounded(px(17.))
+                    .rounded(px(13.))
                     .shadow(vec![elevation(0x1e427131, 8., 26., -4.)])
                     .border_1()
                     .border_color(rgba(0xffffffed))
                     .bg(glass::sheet())
-                    .child(glass::rim(16., 0.84))
+                    .child(glass::rim(12., 0.71))
                     .p(px(5.))
                     .children(
                         [
@@ -536,7 +578,8 @@ impl Desktop {
 
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let visible = self.list.visible(self.store.tasks());
+        let snapshot = self.rows_view();
+        let visible = snapshot.rows.clone();
         #[cfg(feature = "frame-trace")]
         self.clock.record(
             window,
@@ -552,15 +595,19 @@ impl Render for Desktop {
                 "rows"
             },
         );
-        let focused = self.search.read(cx).focus_handle(cx).is_focused(window);
+        let settings_opacity = self.tuning_opacity(window);
         self.advance_wheel(window, visible.is_empty());
-        let f = self.motion_frame(window, visible.is_empty(), focused);
+        let f = self.motion_frame(window, visible.is_empty());
+        let count = visible.len();
+        self.paper_frame(window, count == 0);
         let frost = glass::frost(self.transparency());
-        let toolbar = self.tools(&visible, cx);
-        let center = if visible.is_empty() {
-            self.empty(&f, window.scale_factor(), cx).into_any_element()
+        let clarity = 1. - frost;
+        let toolbar = (!visible.is_empty()).then(|| self.tools(&snapshot, cx));
+        let empty = visible.is_empty();
+        let center = if empty {
+            self.empty(&f, cx).into_any_element()
         } else {
-            self.task_rows(visible, cx)
+            self.task_rows(visible, f.page, cx)
         };
         let panel = if let Some(prompt) = &self.close_prompt {
             Some(prompt.view(cx))
@@ -583,9 +630,10 @@ impl Render for Desktop {
             .group("download-window")
             .track_focus(&self.focus)
             .text_size(px(14.))
-            .bg(gradient(164., 0xeaf4ff, 0xe0ecff))
+            .bg(gradient(164., 0xeaf3ff, 0xd6e8ff))
             .text_color(rgb(INK))
             .capture_key_down(cx.listener(Self::key))
+            .capture_key_up(cx.listener(Self::appearance_key_up))
             .on_drop(cx.listener(|this, files: &ExternalPaths, w, cx| {
                 if this.modal() {
                     return;
@@ -616,6 +664,16 @@ impl Render for Desktop {
                     .size_full()
                     .object_fit(ObjectFit::Fill),
             )
+            .when(clarity > 0., |d| {
+                d.child(
+                    artwork("ice.svg")
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .object_fit(ObjectFit::Fill)
+                        .opacity(clarity),
+                )
+            })
             .when(frost > 0., |d| d.child(glass::backdrop(frost, 15., 0.)))
             .child(self.title(&f, window, cx))
             .child(
@@ -623,7 +681,7 @@ impl Render for Desktop {
                     .w_full()
                     .flex_1()
                     .min_h_0()
-                    .child(self.navigation(&f, cx))
+                    .child(self.navigation(&f, snapshot.counts, window, cx))
                     .child(
                         col()
                             .flex_1()
@@ -635,17 +693,28 @@ impl Render for Desktop {
                                 col()
                                     .size_full()
                                     .relative()
-                                    .rounded(px(25.))
+                                    .rounded(px(18.))
                                     .bg(glass::pane(frost))
                                     .border_1()
-                                    .border_color(rgba(0xffffffc9))
+                                    .border_color(rgba(0xffffffcc))
                                     .shadow(vec![
-                                        elevation(0x244e8620, 7., 23., -2.),
-                                        elevation(0x3b689412, 1., 5., 0.),
+                                        elevation(0x178cff17, 8., 24., -6.),
+                                        elevation(0x225cf00a, 1., 5., 0.),
                                     ])
-                                    .child(glass::rim(24., 0.94))
+                                    .when(clarity > 0., |d| {
+                                        d.child(
+                                            artwork("refraction.svg")
+                                                .absolute()
+                                                .inset_0()
+                                                .size_full()
+                                                .rounded(px(17.))
+                                                .object_fit(ObjectFit::Fill)
+                                                .opacity(clarity),
+                                        )
+                                    })
+                                    .child(glass::crystal(17., clarity))
                                     .overflow_hidden()
-                                    .child(toolbar)
+                                    .children(toolbar)
                                     .when_some(self.fault.clone(), |d, error| {
                                         d.child(
                                             row()
@@ -677,14 +746,29 @@ impl Render for Desktop {
                                             .flex_1()
                                             .min_h_0()
                                             .relative()
-                                            .top(px(9. * (1. - f.page)))
-                                            .opacity(0.19 + 0.81 * f.page)
+                                            .overflow_hidden()
+                                            .child(self.paper.marker(paper::Region::Surface))
+                                            .when(self.effects().flowers, |d| {
+                                                d.child(self.paper.flowers())
+                                                    .when(empty, |d| d.child(self.sprig()))
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        cx.listener(move |this, e, w, cx| {
+                                                            this.blank_click(e, count, w, cx)
+                                                        }),
+                                                    )
+                                            })
+                                            .when(empty, |d| {
+                                                d.top(px(20. * (1. - f.page)))
+                                                    .opacity(0.30 + 0.70 * f.page)
+                                            })
                                             .child(center),
                                     )
-                                    .child(self.footer(cx)),
+                                    .child(self.footer(window, cx)),
                             ),
                     ),
             )
+            .child(self.paper_overlay(cx))
             .when(!self.modal() && cx.has_active_drag(), |d| {
                 d.child(
                     col()
@@ -723,16 +807,20 @@ impl Render for Desktop {
                         .justify_center()
                         .bg(Rgba {
                             // The scrim belongs to the dialog, not to a settings page.
-                            a: 0.245 * f.dialog,
-                            ..rgb(0x112f55)
+                            a: 0.19 * f.dialog * settings_opacity,
+                            ..rgb(0x1a3051)
                         })
-                        .when(frost > 0., |d| {
-                            d.child(glass::backdrop(frost * f.dialog, 12., 0.))
+                        .when(settings_opacity > 0., |d| {
+                            d.child(glass::backdrop(
+                                f.dialog * settings_opacity,
+                                7. + frost * 5.,
+                                0.,
+                            ))
                         })
                         .child(
                             div()
                                 .relative()
-                                .top(px((1. - f.dialog) * 18.))
+                                .top(px(f.sheet_lift()))
                                 .opacity(f.dialog)
                                 .child(panel),
                         )
@@ -745,13 +833,15 @@ impl Render for Desktop {
                 d.child(
                     row()
                         .absolute()
-                        .top(px(69. - 12. * (1. - f.toast)))
+                        .when(self.modal(), |d| d.top(px(69. - 12. * (1. - f.toast))))
+                        .when(!self.modal(), |d| d.bottom(px(80. - 12. * (1. - f.toast))))
                         .opacity(f.toast)
                         .w_full()
                         .justify_center()
                         .child(
                             row()
                                 .id("toast")
+                                .block_mouse_except_scroll()
                                 .max_w(px(630.))
                                 .gap(px(9.))
                                 .rounded(px(12.))
@@ -773,6 +863,7 @@ impl Render for Desktop {
                                 .child(div().min_w_0().line_clamp(4).child(text.clone()))
                                 .child(icon("close", 13., GRAY))
                                 .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
                                     this.toast = None;
                                     cx.notify();
                                 })),

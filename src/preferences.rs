@@ -8,6 +8,8 @@ use url::Url;
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Extra {
+    #[serde(skip_serializing_if = "crate::model::Effects::is_default")]
+    pub effects: crate::model::Effects,
     pub files: Files,
     pub network: Network,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -82,6 +84,7 @@ pub struct Network {
     pub hls_retries: u32,
     pub magnet_timeout_s: u64,
     pub public_trackers: bool,
+    pub ed2k_kad: bool,
 }
 
 impl Default for Network {
@@ -96,6 +99,7 @@ impl Default for Network {
             hls_retries: 2,
             magnet_timeout_s: 180,
             public_trackers: true,
+            ed2k_kad: false,
         }
     }
 }
@@ -249,7 +253,7 @@ impl Extra {
         );
         ensure!(
             (1..=8).contains(&net.hls_parallel),
-            "HLS 分片并发应为 1 至 8"
+            "HLS / DASH 分片并发应为 1 至 8"
         );
         ensure!(
             (15..=900).contains(&net.magnet_timeout_s),

@@ -75,14 +75,12 @@ fn display_source(source: &str) -> String {
         return "—".to_owned();
     };
     if url.scheme() == "magnet" {
-        // A private tracker URL can precede the hash in a magnet link.
-        return url
-            .query_pairs()
-            .find(|(key, value)| key.as_ref() == "xt" && value.starts_with("urn:btih:"))
-            .map_or_else(
-                || "磁力链接".to_owned(),
-                |(_, value)| format!("magnet:?xt={value}"),
-            );
+        // Parsing the hash also protects historical records whose decoded
+        // `xt` field contains another URL or signed query.
+        return crate::model::magnet_key(source).map_or_else(
+            || "磁力链接".to_owned(),
+            |(hash, _)| format!("magnet:?xt=urn:btih:{}", hash.as_string()),
+        );
     }
     if !matches!(url.scheme(), "http" | "https") {
         return "—".to_owned();
@@ -285,8 +283,8 @@ fn progress_fill(color: u32) -> Background {
     if color == BLUE {
         linear_gradient(
             90.,
-            linear_color_stop(rgb(0x499bff), 0.),
-            linear_color_stop(rgb(BLUE), 1.),
+            linear_color_stop(rgb(0x4459ed), 0.),
+            linear_color_stop(rgb(0x269efa), 1.),
         )
     } else {
         rgb(color).into()
@@ -403,7 +401,8 @@ pub(super) fn speed_chart(samples: &VecDeque<u64>, mini: bool) -> impl IntoEleme
         },
     )
     .w_full()
-    .h(px(if mini { 28. } else { 58. }))
+    .when(mini, |d| d.h(px(28.)))
+    .when(!mini, |d| d.h_full())
 }
 
 fn progress(task: &Task) -> Div {
@@ -441,30 +440,41 @@ fn progress(task: &Task) -> Div {
         ),
     };
     col()
-        .gap(px(8.))
+        .flex_shrink_0()
+        .min_w_0()
+        .gap(px(7.))
         .child(
             row()
-                .gap(px(8.))
-                .text_size(px(13.))
+                .gap(px(6.))
+                .h(px(20.))
+                .min_w_0()
+                .text_size(px(12.))
+                .whitespace_nowrap()
+                .text_color(rgb(0x526584))
                 .child(
                     div()
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(color))
+                        .text_color(rgb(color).blend(Rgba {
+                            a: 0.35,
+                            ..rgb(INK)
+                        }))
                         .child(task.status.label()),
                 )
                 .when(known, |el| {
                     el.child(
                         div()
+                            .text_size(px(15.))
+                            .text_color(rgb(INK))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(rows::percentage(task.progress(), task.done, task.total)),
                     )
                 })
                 .when_some(ranges, |el, count| {
                     el.child(div().h(px(11.)).w(px(1.)).bg(rgb(0xd4deef)))
-                        .child(div().text_color(rgb(GRAY)).child(format!("{count} 个分段")))
+                        .child(format!("{count} 个分段"))
                 })
                 .child(div().flex_1())
-                .child(div().text_color(rgb(GRAY)).child(size)),
+                .child(div().font_weight(FontWeight::MEDIUM).child(size)),
         )
         .child(bar)
 }
@@ -474,9 +484,17 @@ impl Desktop {
         let permanent = self.list.tab == Tab::Trash;
         let (title, message, label) = if permanent {
             (
-                format!("永久删除这 {} 条记录？", ids.len()),
-                "删除后无法还原记录。已下载的文件会保留在原目录。",
-                "永久删除",
+                format!("永久删除这 {} 个任务？", ids.len()),
+                if self.erase_files {
+                    "任务记录和对应的下载文件将被永久删除，无法还原。"
+                } else {
+                    "只删除任务记录，已下载的文件会保留在原目录。"
+                },
+                if self.erase_files {
+                    "永久删除"
+                } else {
+                    "仅删除记录"
+                },
             )
         } else {
             (
@@ -497,10 +515,10 @@ impl Desktop {
                             .and_then(|id| self.store.tasks().iter().find(|task| &task.gid == id)),
                         |el, task| {
                             el.child(
-                                div()
+                                filename::label("confirm-task", &task.name)
+                                    .w_full()
                                     .font_weight(FontWeight::MEDIUM)
-                                    .truncate()
-                                    .child(task.name.clone()),
+                                    .flex_shrink_0(),
                             )
                         },
                     )
@@ -510,7 +528,37 @@ impl Desktop {
                             .text_size(px(13.))
                             .line_height(px(22.))
                             .child(message),
-                    ),
+                    )
+                    .when(permanent, |body| {
+                        body.child(
+                            row()
+                                .id("erase-output")
+                                .h(px(34.))
+                                .gap(px(9.))
+                                .text_size(px(14.))
+                                .text_color(rgb(INK))
+                                .cursor_pointer()
+                                .child(
+                                    row()
+                                        .size(px(17.))
+                                        .justify_center()
+                                        .rounded(px(5.))
+                                        .border_1()
+                                        .border_color(rgb(0x91a8c5))
+                                        .bg(rgba(0xffffffcc))
+                                        .when(self.erase_files, |d| {
+                                            d.bg(rgb(BLUE))
+                                                .border_color(rgb(BLUE))
+                                                .child(icon("check", 14., WHITE))
+                                        }),
+                                )
+                                .child("同时删除本地文件")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.erase_files = !this.erase_files;
+                                    cx.notify();
+                                })),
+                        )
+                    }),
             )
             .child(
                 footer()

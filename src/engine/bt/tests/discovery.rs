@@ -1,6 +1,50 @@
 use super::*;
+
+#[tokio::test]
+async fn live_discovery_shows_connections_separately_from_handshakes_and_clears_on_pause()
+-> Result<()> {
+    use crate::model::{BtDiagnostics, TransferDiagnostics};
+    use std::sync::atomic::Ordering::Relaxed;
+    let root = tempfile::tempdir()?;
+    let session = session(root.path()).await?;
+    let _stop = session.cancellation_token().clone().drop_guard();
+    let mut job = Job::new(root.path(), request(root.path(), true)?, &[])?;
+    job.set_status(Status::Active);
+    let counters = Arc::<MetadataProgress>::default();
+    counters.tried.store(5, Relaxed);
+    counters.asked_again.store(1, Relaxed);
+    counters.tcp.connected.store(4, Relaxed);
+    counters.utp.connected.store(1, Relaxed);
+    counters.connected.store(2, Relaxed);
+    counters.from_trackers.store(9, Relaxed);
+    counters.from_dht.store(3, Relaxed);
+    job.lookup = Some(counters);
+    job.live = Some(Live::Resolving(tokio::spawn(std::future::pending())));
+    assert!(!job.poll(root.path(), &session).await?);
+    assert_eq!(
+        job.task.diagnostics,
+        Some(TransferDiagnostics::Bt(BtDiagnostics {
+            attempts: 6,
+            handshakes: 2,
+            tcp: 4,
+            utp: 1,
+            tracker_peers: 9,
+            dht_peers: 3,
+            ..Default::default()
+        }))
+    );
+    assert!(
+        serde_json::to_value(&job.task)?
+            .get("diagnostics")
+            .is_none()
+    );
+    job.stop(Some(&session)).await?;
+    job.set_status(Status::Paused);
+    assert_eq!(job.task.diagnostics, None);
+    Ok(())
+}
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{TcpListener, TcpStream, UdpSocket},
     time::{sleep, timeout},
 };
@@ -17,13 +61,20 @@ async fn session(root: &Path) -> Result<Arc<Session>> {
     .await
 }
 
-async fn hello(stream: &mut TcpStream, info: &[u8], split: bool) -> Result<()> {
+async fn base_handshake(stream: &mut TcpStream, split: bool) -> Result<()> {
+    stream.set_nodelay(true)?;
+    exchange_handshake(stream, split).await
+}
+
+async fn exchange_handshake(
+    stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    split: bool,
+) -> Result<()> {
     let mut header = [0; 68];
     stream.read_exact(&mut header).await?;
     header[20..28].fill(0);
     header[25] = 0x10;
     header[48..].fill(0x42);
-    stream.set_nodelay(true)?;
     if split {
         stream.write_all(&header[..21]).await?;
         sleep(Duration::from_millis(35)).await;
@@ -31,21 +82,40 @@ async fn hello(stream: &mut TcpStream, info: &[u8], split: bool) -> Result<()> {
     } else {
         stream.write_all(&header).await?;
     }
+    Ok(())
+}
+
+async fn extension(stream: &mut (impl AsyncWrite + Unpin), id: u8, body: &str) -> Result<()> {
+    stream.write_u32((body.len() + 2) as u32).await?;
+    stream.write_all(&[20, id]).await?;
+    stream.write_all(body.as_bytes()).await?;
+    Ok(())
+}
+
+async fn hello(stream: &mut TcpStream, info: &[u8], split: bool) -> Result<()> {
+    base_handshake(stream, split).await?;
     // This peer's send and receive extension numbers differ.
     let hello = format!("d1:md11:ut_metadatai7ee13:metadata_sizei{}ee", info.len());
-    stream.write_u32((hello.len() + 2) as u32).await?;
-    stream.write_all(&[20, 0]).await?;
-    stream.write_all(hello.as_bytes()).await?;
+    extension(stream, 0, &hello).await?;
     expect_request(stream, 0).await
 }
 
-async fn expect_request(stream: &mut TcpStream, piece: usize) -> Result<()> {
+async fn expect_request(stream: &mut (impl AsyncRead + Unpin), piece: usize) -> Result<()> {
+    expect_request_id(stream, piece, 7).await
+}
+
+async fn expect_request_id(
+    stream: &mut (impl AsyncRead + Unpin),
+    piece: usize,
+    id: u8,
+) -> Result<()> {
     loop {
         let n = stream.read_u32().await? as usize;
         ensure!(n <= 4096);
         let mut msg = vec![0; n];
         stream.read_exact(&mut msg).await?;
-        if msg.starts_with(&[20, 7]) {
+        if msg.starts_with(&[20]) && msg.get(1) != Some(&0) {
+            assert_eq!(msg.get(1), Some(&id));
             assert_eq!(
                 &msg[2..],
                 format!("d8:msg_typei0e5:piecei{piece}ee").as_bytes()
@@ -55,6 +125,149 @@ async fn expect_request(stream: &mut TcpStream, piece: usize) -> Result<()> {
     }
 }
 
+/// The remote peer accepts exactly one outstanding request. The second
+/// block therefore needs the peer's current extension map, not a queued ID.
+async fn metadata_update_case(split: bool, update: &str, next_id: u8, unknown: bool) -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let session = session(root.path()).await?;
+    let _stop = session.cancellation_token().clone().drop_guard();
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let mut bytes = torrent("a.txt");
+    bytes.truncate(bytes.len() - 2);
+    bytes.extend_from_slice(format!("7:x-extra{BLOCK}:").as_bytes());
+    bytes.extend(std::iter::repeat_n(b'x', BLOCK));
+    bytes.extend_from_slice(b"ee");
+    let hash = Metadata::parse(&bytes)?.hash;
+    let source = format!("magnet:?xt=urn:btih:{hash}");
+    let lookup = resolve(session, source, vec![listener.local_addr()?], 3);
+    let peer = async {
+        let info = &bytes[7..bytes.len() - 1];
+        let (mut socket, _) = listener.accept().await?;
+        base_handshake(&mut socket, false).await?;
+        if split {
+            extension(&mut socket, 0, "d1:md11:ut_metadatai7ee4:reqqi1ee").await?;
+            extension(
+                &mut socket,
+                0,
+                &format!("d13:metadata_sizei{}ee", info.len()),
+            )
+            .await?;
+        } else {
+            let msg = format!(
+                "d1:md11:ut_metadatai7ee13:metadata_sizei{}e4:reqqi1ee",
+                info.len()
+            );
+            extension(&mut socket, 0, &msg).await?;
+        }
+        expect_request(&mut socket, 0).await?;
+        assert!(
+            timeout(Duration::from_millis(50), socket.peek(&mut [0; 1]))
+                .await
+                .is_err(),
+            "a peer with reqq=1 received a second request too soon"
+        );
+        if unknown {
+            extension(&mut socket, 3, "d8:msg_typei99e5:piecei4ee").await?;
+            extension(&mut socket, 3, "d8:msg_typei42ee").await?;
+        }
+        if !update.is_empty() {
+            extension(&mut socket, 0, update).await?;
+        }
+        send_block(&mut socket, info, 0).await?;
+        expect_request_id(&mut socket, 1, next_id).await?;
+        send_block(&mut socket, info, 1).await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    let (reply, ()) = timeout(Duration::from_secs(4), async {
+        tokio::try_join!(lookup, peer)
+    })
+    .await??;
+    assert_eq!(archived::info_only(&reply.torrent_bytes, &hash)?, bytes);
+    Ok(())
+}
+
+#[tokio::test]
+async fn metadata_updates_do_not_erase_the_id_on_a_pex_or_port_update() -> Result<()> {
+    metadata_update_case(false, "d1:md6:ut_pexi2eee", 7, false).await?;
+    metadata_update_case(false, "d1:pi6881ee", 7, false).await
+}
+
+#[tokio::test]
+async fn metadata_updates_can_complete_the_first_announcement_and_remap_the_id() -> Result<()> {
+    metadata_update_case(true, "d1:md11:ut_metadatai9eee", 9, false).await
+}
+
+#[tokio::test]
+async fn metadata_updates_ignore_unrecognized_bep9_types_without_losing_the_next_block()
+-> Result<()> {
+    metadata_update_case(false, "", 7, true).await
+}
+
+#[tokio::test]
+async fn metadata_updates_respect_an_explicit_disable() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let session = session(root.path()).await?;
+    let _stop = session.cancellation_token().clone().drop_guard();
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let bytes = torrent("a.txt");
+    let hash = Metadata::parse(&bytes)?.hash;
+    let source = format!("magnet:?xt=urn:btih:{hash}");
+    let lookup = async {
+        let result = resolve(session, source, vec![listener.local_addr()?], 4).await;
+        ensure!(
+            result.is_err(),
+            "a disabled peer supplied a finished torrent"
+        );
+        Ok::<_, anyhow::Error>(())
+    };
+    let peer = async {
+        let (mut socket, _) = listener.accept().await?;
+        hello(&mut socket, &bytes[7..bytes.len() - 1], false).await?;
+        extension(&mut socket, 0, "d1:md11:ut_metadatai0eee").await?;
+        assert_eq!(socket.read(&mut [0; 1]).await?, 0);
+        Ok::<_, anyhow::Error>(())
+    };
+    timeout(Duration::from_secs(2), async {
+        tokio::try_join!(lookup, peer)
+    })
+    .await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_known_metadata_message_without_a_piece_number_is_still_invalid() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let session = session(root.path()).await?;
+    let _stop = session.cancellation_token().clone().drop_guard();
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let bytes = torrent("a.txt");
+    let hash = Metadata::parse(&bytes)?.hash;
+    let source = format!("magnet:?xt=urn:btih:{hash}");
+    let progress = Arc::<MetadataProgress>::default();
+    let lookup = resolve_watched(
+        session,
+        source,
+        vec![listener.local_addr()?],
+        4,
+        progress.clone(),
+    );
+    let peer = async {
+        let (mut socket, _) = listener.accept().await?;
+        hello(&mut socket, &bytes[7..bytes.len() - 1], false).await?;
+        extension(&mut socket, 3, "d8:msg_typei1e10:total_sizei94ee").await?;
+        Ok::<_, anyhow::Error>(socket)
+    };
+    let (result, held) =
+        timeout(Duration::from_secs(2), async { tokio::join!(lookup, peer) }).await?;
+    let _socket = held?;
+    assert!(result.is_err());
+    assert_eq!(
+        progress.failed.load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
+    Ok(())
+}
+
 async fn serve(mut stream: TcpStream, info: &[u8]) -> Result<()> {
     hello(&mut stream, info, true).await?;
     send_block(&mut stream, info, 0).await?;
@@ -62,9 +275,121 @@ async fn serve(mut stream: TcpStream, info: &[u8]) -> Result<()> {
     Ok(())
 }
 
+async fn dual_session(root: &Path) -> Result<Arc<Session>> {
+    let mut opts = session_options(false);
+    opts.outbound_utp = true;
+    Session::new_with_opts(root.to_owned(), opts).await
+}
+
+async fn close_after_tcp_accept(tcp: &TcpListener) -> Result<()> {
+    let (mut socket, _) = tcp.accept().await?;
+    let mut header = [0; 68];
+    socket.read_exact(&mut header).await?;
+    socket.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn handshake_fallback_uses_utp_after_tcp_accept_and_eof() -> Result<()> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let root = tempfile::tempdir()?;
+    let session = dual_session(root.path()).await?;
+    let _stop = session.cancellation_token().clone().drop_guard();
+    let tcp = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = tcp.local_addr()?;
+    let udp = librqbit_utp::UtpSocketUdp::new_udp(addr).await?;
+    let manifest = torrent("good.txt");
+    let hash = Metadata::parse(&manifest)?.hash;
+    let magnet = format!("magnet:?xt=urn:btih:{hash}");
+    let progress = Arc::<MetadataProgress>::default();
+    let lookup = resolve_watched(
+        session.clone(),
+        magnet.clone(),
+        vec![addr],
+        7,
+        progress.clone(),
+    );
+    let serve_utp = async || -> Result<_> {
+        let info = &manifest[7..manifest.len() - 1];
+        let mut socket = udp.accept().await?;
+        exchange_handshake(&mut socket, false).await?;
+        let msg = format!("d1:md11:ut_metadatai7ee13:metadata_sizei{}ee", info.len());
+        extension(&mut socket, 0, &msg).await?;
+        expect_request(&mut socket, 0).await?;
+        send_block(&mut socket, info, 0).await?;
+        // Keep the stream alive until the reader has verified the info hash.
+        // A final flush waits for an extra transport ACK that can race with
+        // the reader closing immediately after it receives the last block.
+        Ok(socket)
+    };
+    let responder = async {
+        close_after_tcp_accept(&tcp).await?;
+        tokio::select! {
+            good = serve_utp() => good,
+            bad = tcp.accept() => {
+                let _ = bad?;
+                anyhow::bail!("a TCP handshake that just failed beat a working uTP peer again");
+            }
+        }
+    };
+    let (reply, _first) = timeout(Duration::from_secs(8), async {
+        tokio::try_join!(lookup, responder)
+    })
+    .await??;
+    assert_eq!(reply.info_hash.as_string(), hash);
+    assert_eq!(progress.tcp.connected.load(Relaxed), 1);
+    assert_eq!(progress.utp.connected.load(Relaxed), 1);
+    assert_eq!(progress.connected.load(Relaxed), 1);
+    // The payload connection to this address must not lose the working route.
+    let next = Arc::<MetadataProgress>::default();
+    let second = resolve_watched(session, magnet, vec![addr], 5, next.clone());
+    let (reply, _second) = timeout(Duration::from_secs(6), async {
+        tokio::try_join!(second, serve_utp())
+    })
+    .await??;
+    assert_eq!(reply.info_hash.as_string(), hash);
+    assert_eq!(next.tcp.tried.load(Relaxed), 0);
+    assert_eq!(next.utp.connected.load(Relaxed), 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn handshake_fallback_returns_to_tcp_when_udp_is_silent() -> Result<()> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let root = tempfile::tempdir()?;
+    let session = dual_session(root.path()).await?;
+    let _stop = session.cancellation_token().clone().drop_guard();
+    let tcp = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = tcp.local_addr()?;
+    let udp = UdpSocket::bind(addr).await?;
+    let manifest = torrent("test.txt");
+    let hash = Metadata::parse(&manifest)?.hash;
+    let source = format!("magnet:?xt=urn:btih:{hash}");
+    let progress = Arc::<MetadataProgress>::default();
+    let lookup = resolve_watched(session, source, vec![addr], 6, progress.clone());
+    let peer = async {
+        close_after_tcp_accept(&tcp).await?;
+        let (stream, _) = tcp.accept().await?;
+        serve(stream, &manifest[7..manifest.len() - 1]).await
+    };
+    let (reply, ()) = timeout(Duration::from_secs(7), async {
+        tokio::try_join!(lookup, peer)
+    })
+    .await??;
+    assert_eq!(reply.info_hash.as_string(), hash);
+    assert_eq!(progress.utp.tried.load(Relaxed), 1);
+    assert_eq!(progress.utp.connected.load(Relaxed), 0);
+    assert!(udp.try_recv_from(&mut [0; 128]).is_ok());
+    Ok(())
+}
+
 const BLOCK: usize = 16 * 1024;
 
-async fn send_block(stream: &mut TcpStream, info: &[u8], piece: usize) -> Result<()> {
+async fn send_block(
+    stream: &mut (impl AsyncWrite + Unpin),
+    info: &[u8],
+    piece: usize,
+) -> Result<()> {
     let data = &info[piece * BLOCK..info.len().min((piece + 1) * BLOCK)];
     let reply = format!(
         "d8:msg_typei1e5:piecei{piece}e10:total_sizei{}ee",
@@ -162,6 +487,84 @@ async fn fragmented_handshake_and_final_eof_keep_verified_source_first() -> Resu
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn magnet_timeout_distinguishes_a_rejecting_peer_from_a_silent_peer() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let session = session(root.path()).await?;
+    let _stop = session.cancellation_token().clone().drop_guard();
+    let first = TcpListener::bind("127.0.0.1:0").await?;
+    let second = TcpListener::bind("127.0.0.1:0").await?;
+    let bytes = torrent("fixture.txt");
+    let hash = Metadata::parse(&bytes)?.hash;
+    let source = format!("magnet:?xt=urn:btih:{hash}");
+    let lookup = resolve(
+        session,
+        source,
+        vec![first.local_addr()?, second.local_addr()?],
+        1,
+    );
+    let peer = async {
+        let info = &bytes[7..bytes.len() - 1];
+        let (mut a, _) = first.accept().await?;
+        let (mut b, _) = second.accept().await?;
+        hello(&mut a, info, false).await?;
+        hello(&mut b, info, false).await?;
+        extension(&mut a, 3, "d8:msg_typei2e5:piecei0ee").await?;
+        Ok::<_, anyhow::Error>((a, b))
+    };
+    let (result, held) =
+        timeout(Duration::from_secs(3), async { tokio::join!(lookup, peer) }).await?;
+    let _sockets = held?;
+    let error = result
+        .err()
+        .context("incomplete torrent accepted")?
+        .to_string();
+    assert!(
+        error.contains("握手 2 次") && error.contains("未提供有效种子信息 1"),
+        "{error}"
+    );
+    assert!(
+        !error.contains("127.0.0.1") && !error.contains("fixture.txt") && !error.contains(&hash)
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bt_failure_shows_early_hangup_and_distinguishes_tcp_from_bt() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let session = session(root.path()).await?;
+    let _stop = session.cancellation_token().clone().drop_guard();
+    let closes = TcpListener::bind("127.0.0.1:0").await?;
+    let holds = TcpListener::bind("127.0.0.1:0").await?;
+    let hash = Metadata::parse(&torrent("demo.iso"))?.hash;
+    let source = format!("magnet:?xt=urn:btih:{hash}");
+    let lookup = resolve(
+        session,
+        source,
+        vec![closes.local_addr()?, holds.local_addr()?],
+        3,
+    );
+    let peer = async {
+        let (other, _) = holds.accept().await?;
+        close_after_tcp_accept(&closes).await?;
+        close_after_tcp_accept(&closes).await?;
+        Ok::<_, anyhow::Error>(other)
+    };
+    let (result, server) =
+        timeout(Duration::from_secs(5), async { tokio::join!(lookup, peer) }).await?;
+    let _open = server?;
+    let err = result
+        .err()
+        .context("accepted without any BT handshake")?
+        .to_string();
+    assert!(
+        err.contains("握手前断开 1") && err.contains("TCP 接通 2") && err.contains("握手 0 次"),
+        "{err}"
+    );
+    assert!(!err.contains(&hash) && !err.contains("127.0.0.1") && !err.contains("demo.iso"));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn magnet_timeout_after_handshake_distinguishes_missing_metadata() -> Result<()> {
     let root = tempfile::tempdir()?;
     let session = session(root.path()).await?;
@@ -186,6 +589,7 @@ async fn magnet_timeout_after_handshake_distinguishes_missing_metadata() -> Resu
         text.contains("1 秒") && text.contains("握手") && text.contains("种子信息"),
         "{text}"
     );
+    assert!(text.contains("尝试 1") && text.contains("握手 1"), "{text}");
     assert!(!text.contains("deadline") && !text.contains("127.0.0.1") && !text.contains(&hash));
     Ok(())
 }

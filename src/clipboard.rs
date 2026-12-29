@@ -97,16 +97,17 @@ fn private_or_ambiguous(raw: &str) -> bool {
 fn file_name(name: &str) -> bool {
     const EXTENSIONS: &str = "zip rar 7z tar gz tgz bz2 xz zst cab iso img dmg bin torrent
         exe msi msix msixbundle appx appxbundle deb rpm appimage pkg apk xapk aab snap jar
-        mp4 mkv avi mov wmv flv webm ts m4v rmvb m3u8 mpg mpeg 3gp ogv
-        mp3 flac aac ogg wav wma m4a m4b opus ape aiff srt vtt ass ssa
+        mp4 mkv avi mov wmv flv webm ts m4v rmvb m3u8 mpd mpg mpeg 3gp ogv
+        mp3 flac aac ogg wav wma m4a m4b opus ape aiff srt vtt ass ssa ttml dfxp
         pdf doc docx xls xlsx ppt pptx txt csv epub md rtf mobi azw3 odt ods odp
-        jpg jpeg png gif bmp webp tif tiff svg avif heic psd ttf otf woff woff2";
+        jpg jpeg png gif bmp webp tif tiff svg avif heic heif ico jxl psd ttf otf woff woff2";
     !name.contains(['/', '\\', '?', '#'])
         && name.rsplit_once('.').is_some_and(|(stem, ext)| {
             !stem.is_empty()
-                && EXTENSIONS
-                    .split_ascii_whitespace()
-                    .any(|s| s.eq_ignore_ascii_case(ext))
+                && (crate::model::archive_volume(name)
+                    || EXTENSIONS
+                        .split_ascii_whitespace()
+                        .any(|s| s.eq_ignore_ascii_case(ext)))
         })
 }
 
@@ -262,6 +263,51 @@ mod tests {
             links(&wrapped, false).as_deref(),
             Some("https://example.org/123")
         );
+    }
+
+    #[test]
+    fn dash_downloads_preserve_media_choices_and_reject_private_batches() {
+        let manifest = "https://example.org/movie.MPD?quality=1080";
+        let choice = format!("{manifest}#pf-v1=1-{}", "ab".repeat(32));
+        let draft = format!("{manifest}\n{choice}");
+        assert_eq!(links(&draft, false).as_deref(), Some(draft.as_str()));
+        for suffix in ["&%74oken=private", "#signature=private", "#pf-v1=1-bad"] {
+            let batch = format!("{choice}\n{manifest}{suffix}");
+            assert_eq!(links(&batch, false), None);
+            assert_eq!(links(&batch, true), None);
+        }
+    }
+
+    #[test]
+    fn selected_file_types_and_numbered_archive_volumes_are_explicit_downloads() {
+        for leaf in [
+            "icon.ico",
+            "photo.heif",
+            "photo.jxl",
+            "caption.ttml",
+            "caption.dfxp",
+            "file.7z.001",
+            "file.ZIP.023",
+            "doc.part02.rar",
+        ] {
+            let url = format!("https://example.org/{leaf}");
+            assert_eq!(links(&url, false).as_deref(), Some(url.as_str()), "{leaf}");
+        }
+        for leaf in [
+            "page.001",
+            "file.7z.000",
+            "file.7z.01",
+            "file.zip.0012",
+            "file.7z.00x",
+            "movie.mp4.001",
+            ".7z.001",
+            "file.zip.002?token=hidden",
+        ] {
+            assert!(
+                links(&format!("https://example.org/{leaf}"), false).is_none(),
+                "{leaf}"
+            );
+        }
     }
 
     #[test]

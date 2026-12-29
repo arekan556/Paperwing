@@ -2,7 +2,7 @@
 
 PEREGRINE_QA_FEED points at a local, signed release with a matching delta,
 a full artifact and no external mirror. The only argument is the older
-portable Peregrine Falcon.exe. PEREGRINE_QA_IDLE=1 also exercises the
+portable Paperwing.exe. PEREGRINE_QA_IDLE=1 also exercises the
 60-second automatic install and restart. No public network or profile.
 """
 from __future__ import annotations
@@ -42,7 +42,7 @@ def require_private_desktop():
     name, size = c.create_unicode_buffer(128), w.DWORD()
     if (not desktop or not U.GetUserObjectInformationW(desktop, 2, name, c.sizeof(name), c.byref(size))
             or not re.fullmatch(r"PeregrineQA-[0-9a-f]{32}", name.value)):
-        raise SystemExit("Run this test through qa_desktop.py on a private Peregrine QA desktop.")
+        raise SystemExit("Run this test through qa_desktop.py on a private Paperwing QA desktop.")
 
 
 class Release:
@@ -193,7 +193,7 @@ class Trial:
             with zipfile.ZipFile(self.release.bundle) as archive:
                 for entry in archive.namelist():
                     if not entry.endswith("/"):
-                        name = entry.removeprefix("PeregrineFalcon/")
+                        name = entry.removeprefix("Paperwing/")
                         assert (self.root / name).read_bytes() == archive.read(entry), name
             assert sha256(app.exe.read_bytes()).hexdigest() != self.old_hash
             assert self.requests in (self.expected(), self.expected()+["manifest.json"]), self.requests
@@ -237,8 +237,8 @@ def exercise(seed, release):
     for case in ("default", "disabled", "legacy", "check", "mirror", "mirror-corrupt"):
         with running(seed, release, case):
             pass
-    # A fresh process per case avoids touching the foreground of any unrelated
-    # application. The last QA window naturally owns focus on this test desktop.
+    # On a private desktop each GUI thread may keep its active HWND. Minimize
+    # each test window explicitly, without changing another app's focus.
     with ExitStack() as stack:
         active = stack.enter_context(running(seed, release, "active"))
         modal = stack.enter_context(running(seed, release, "modal"))
@@ -246,15 +246,20 @@ def exercise(seed, release):
         if os.getenv("PEREGRINE_QA_IDLE") == "1":
             idle = stack.enter_context(running(seed, release, "idle"))
         downloaded = stack.enter_context(running(seed, release, "download"))
+        for trial in (active, modal, downloaded, idle):
+            if trial:
+                trial.app.post(0x0112, 0xF020)  # WM_SYSCOMMAND / SC_MINIMIZE
+                wait_for(lambda: U.IsIconic(trial.app.h), trial.name + " minimized")
         print("Watching active transfer, open draft and download-only over the full idle interval", flush=True)
-        end = time.monotonic() + 63
+        background_since = time.monotonic()
+        end = background_since + 63
         while time.monotonic() < end:
             for test in (active, modal, downloaded):
                 check_alive(test.app, test.name)
                 assert test.stage(), test.name
             assert active.app.read().get("hold.bin") == "active"
             assert not modal.app.read() and not modal.holds
-            if idle and time.monotonic() - idle.staged_at < 59.5:
+            if idle and time.monotonic() - background_since < 59.5:
                 check_alive(idle.app, "60-second quiet period")
             time.sleep(.4)
         if idle:

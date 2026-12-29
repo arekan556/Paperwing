@@ -29,10 +29,13 @@ const OLD_MAX_FILE_SIZE: u64 = 4_290_048_000;
 const MAX_MET_BYTES: usize = 1024 * 1024;
 const MAX_SERVERS: usize = 24;
 const MAX_PARALLEL: usize = 6;
-const MAX_SOURCES: usize = 128;
+pub(super) const MAX_SOURCES: usize = 128;
 // A server can wait for a callback to time out before issuing a Low ID.
 const SESSION_TIMEOUT: Duration = Duration::from_secs(25);
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(45);
+// A single source reply carries at most 255 entries. Drain a short burst of
+// follow-up replies without delaying the first peer or restarting the clock.
+const REPLY_WINDOW: Duration = Duration::from_millis(750);
 
 fn read<const N: usize>(input: &mut &[u8]) -> Result<[u8; N]> {
     let (field, rest) = input.split_first_chunk().context("电驴服务器数据不完整")?;
@@ -78,7 +81,7 @@ fn login(identity: [u8; 16]) -> Result<Vec<u8>> {
     body.extend_from_slice(&0u32.to_le_bytes()); // Request a fresh ID.
     body.extend_from_slice(&CLIENT_PORT.to_le_bytes());
     body.extend_from_slice(&4u32.to_le_bytes());
-    wire::tag_string(&mut body, 0x01, "Peregrine Falcon")?;
+    wire::tag_string(&mut body, 0x01, crate::TITLE)?;
     wire::tag_u32(&mut body, 0x11, 0x3c);
     // zlib, compact tags, Unicode and large files. No crypt flags.
     wire::tag_u32(&mut body, 0x20, 0x01 | 0x08 | 0x10 | LARGE_FILES);
@@ -137,17 +140,32 @@ fn sources(
     Ok(result)
 }
 
-async fn query(link: &FileLink, identity: [u8; 16], server: SocketAddrV4) -> Result<Vec<Source>> {
+async fn query(
+    link: &FileLink,
+    identity: [u8; 16],
+    server: SocketAddrV4,
+    batches: &mpsc::Sender<Vec<Source>>,
+) -> Result<()> {
     let mut socket = timeout(Duration::from_secs(4), TcpStream::connect(server))
         .await
         .context("连接电驴服务器超时")?
         .context("无法连接电驴服务器")?;
     wire::send(&mut socket, EDONKEY, LOGIN_REQUEST, &login(identity)?).await?;
     let mut client_id = None;
+    let mut drain_until = None;
     // Announcements and server status can arrive at any point. Bound the
     // packet count as well as elapsed time for uncooperative servers.
     for _ in 0..32 {
-        let packet = wire::recv(&mut socket).await?;
+        let packet = if let Some(until) = drain_until {
+            match timeout_at(until, wire::recv(&mut socket)).await {
+                // After a valid answer, an idle or closed connection is normal.
+                Err(_) => return Ok(()),
+                Ok(Err(err)) if err.is::<std::io::Error>() => return Ok(()),
+                Ok(result) => result?,
+            }
+        } else {
+            wire::recv(&mut socket).await?
+        };
         ensure!(
             matches!(packet.protocol, EDONKEY | PACKED),
             "电驴服务器协议无效"
@@ -174,13 +192,18 @@ async fn query(link: &FileLink, identity: [u8; 16], server: SocketAddrV4) -> Res
                 if let Some(id) = client_id
                     && read::<16>(&mut input)? == link.hash
                 {
-                    return sources(input, packet.opcode == FOUND_SOURCES_EXT, id, server);
+                    let peers = sources(input, packet.opcode == FOUND_SOURCES_EXT, id, server)?;
+                    drain_until.get_or_insert_with(|| Instant::now() + REPLY_WINDOW);
+                    if !peers.is_empty() && batches.send(peers).await.is_err() {
+                        return Ok(());
+                    }
                 }
             }
             _ => {}
         }
     }
-    bail!("电驴服务器未返回匹配的来源")
+    ensure!(drain_until.is_some(), "电驴服务器未返回匹配的来源");
+    Ok(())
 }
 
 #[cfg(test)]
@@ -227,37 +250,43 @@ pub(super) async fn search_filtered(
     // An address is only a candidate. While peers are handshaking, other
     // servers still need their full login window for Low ID callbacks.
     let deadline = Instant::now() + DISCOVERY_TIMEOUT;
+    let (batches, mut incoming) = mpsc::channel(MAX_PARALLEL);
     let mut queries = stream::iter(servers)
-        .map(|server| async move {
-            let reply = timeout(SESSION_TIMEOUT, query(link, identity, server))
-                .await
-                .context("电驴服务器找源超时")
-                .and_then(std::convert::identity);
-            (server, reply)
+        .map(|server| {
+            let batches = &batches;
+            async move {
+                let reply = timeout(SESSION_TIMEOUT, query(link, identity, server, batches))
+                    .await
+                    .context("电驴服务器找源超时")
+                    .and_then(std::convert::identity);
+                (server, reply)
+            }
         })
         .buffer_unordered(MAX_PARALLEL);
     let mut seen = HashSet::new();
     let mut answered = false;
+    let mut finished = false;
     let mut failures = Failures::default();
-    loop {
-        let reply = tokio::select! {
+    // The final socket may have queued multiple validated batches before
+    // returning. Consume these even when all server futures have completed.
+    while !finished || !incoming.is_empty() {
+        let peers = tokio::select! {
             biased;
             _ = tx.closed() => return Ok(()),
             _ = sleep_until(deadline) => {
                 failures.temporary = Some(network::interrupted("电驴服务器找源超时，请稍后重试"));
                 break;
             },
-            reply = queries.next() => reply,
-        };
-        let Some((server, reply)) = reply else { break };
-        let peers = match reply {
-            Ok(peers) => peers,
-            Err(error) => {
-                failures.record(Stage::Discovery, server, error, rejected);
+            Some(batch) = incoming.recv() => batch,
+            result = queries.next(), if !finished => {
+                match result {
+                    Some((_, Ok(()))) => answered = true,
+                    Some((server, Err(error))) => failures.record(Stage::Discovery, server, error, rejected),
+                    None => finished = true,
+                }
                 continue;
-            }
+            },
         };
-        answered = true;
         for source in peers {
             // Earlier attempts may have rejected an entire batch. Count
             // only new candidates against this lookup's delivery limit.
@@ -276,7 +305,9 @@ pub(super) async fn search_filtered(
             if let Some(error) = failures.temporary {
                 return Err(error).context("已响应的电驴服务器未返回可直连的来源");
             }
-            bail!("电驴服务器未返回可直连的来源，请稍后重试");
+            return Err(network::interrupted(
+                "电驴服务器未返回可直连的来源，请稍后重试",
+            ));
         }
         return Err(failures
             .reason()

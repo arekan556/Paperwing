@@ -52,7 +52,7 @@ impl DisplayClock {
             // Dropping the sender wakes the parked worker. Never join a blocked
             // driver on the UI thread, or retain any pointer into GPUI state.
             let _ = thread::Builder::new()
-                .name("peregrine-display".into())
+                .name("paperwing-display".into())
                 .spawn(move || run(HWND(hwnd as _), &pulse, wake));
         }
         Self { shared, arm }

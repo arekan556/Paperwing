@@ -1,3 +1,4 @@
+// Modified for Peregrine Falcon. See ../../../PEREGRINE.md.
 // BitTorrent peer protocol implementation: parsing, serialization etc.
 //
 // Can be used outside of librqbit.
@@ -107,6 +108,8 @@ pub enum MessageDeserializeError {
     UtMetadataTrailingBytes,
     #[error("ut_metadata: missing total_size")]
     UtMetadataMissingTotalSize,
+    #[error("ut_metadata: missing piece")]
+    UtMetadataMissingPiece,
     #[error("ut_metadata: unrecognized message type: {0}")]
     UtMetadataTypeUnknown(u32),
     #[error("ut_metadata: received piece {received_piece} > total pieces {total_pieces}")]
@@ -455,10 +458,16 @@ impl Message<'_> {
                     total_len,
                 ))
             }
-            MSGID_EXTENDED => Ok((
-                Message::Extended(ExtendedMessage::deserialize(buf.with_max_len(msg_len))?),
-                PREAMBLE_LEN + msg_len,
-            )),
+            MSGID_EXTENDED => {
+                let message = match ExtendedMessage::deserialize(buf.with_max_len(msg_len)) {
+                    Ok(ext) => Message::Extended(ext),
+                    // BEP 9 requires ignoring unknown message types. Consume
+                    // precisely this frame as a no-op, never a metadata block.
+                    Err(MessageDeserializeError::UtMetadataTypeUnknown(_)) => Message::KeepAlive,
+                    Err(err) => return Err(err),
+                };
+                Ok((message, PREAMBLE_LEN + msg_len))
+            }
             msg_id => Err(MessageDeserializeError::UnsupportedMessageId(msg_id)),
         }
     }

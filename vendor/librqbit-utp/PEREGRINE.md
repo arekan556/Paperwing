@@ -1,4 +1,4 @@
-# librqbit-utp 0.7.0 in Peregrine Falcon
+# librqbit-utp 0.7.0 in Paperwing
 
 This is the Rust uTP transport from [ikatson/librqbit-utp at 06e1c53c8df6edb2830d6aab64a6d4bed8479908](https://github.com/ikatson/librqbit-utp/tree/06e1c53c8df6edb2830d6aab64a6d4bed8479908). The [upstream notice](LICENSE) reads “Copyright 2021 Igor Katson”. The library retains the [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0). The [Windows notices](../../THIRD-PARTY-NOTICES.txt) include the license text.
 

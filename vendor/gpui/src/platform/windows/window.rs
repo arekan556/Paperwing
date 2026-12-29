@@ -235,6 +235,18 @@ impl WindowsWindowInner {
         }))
     }
 
+    pub(super) fn toggle_zoom(&self) {
+        // Let Windows restore the user's saved normal rectangle and monitor.
+        unsafe {
+            let command = if IsZoomed(self.hwnd).as_bool() {
+                SW_RESTORE
+            } else {
+                SW_MAXIMIZE
+            };
+            ShowWindowAsync(self.hwnd, command).ok().log_err();
+        }
+    }
+
     fn toggle_fullscreen(&self) {
         let Some(this) = self.this.upgrade() else {
             log::error!("Unable to toggle fullscreen: window has been dropped");
@@ -780,12 +792,10 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn zoom(&self) {
-        unsafe {
-            if IsWindowVisible(self.0.hwnd).as_bool() {
-                ShowWindowAsync(self.0.hwnd, SW_MAXIMIZE).ok().log_err();
-            } else if let Some(status) = self.0.state.borrow_mut().initial_placement.as_mut() {
-                status.state = WindowOpenState::Maximized;
-            }
+        if unsafe { IsWindowVisible(self.0.hwnd).as_bool() } {
+            self.0.toggle_zoom();
+        } else if let Some(status) = self.0.state.borrow_mut().initial_placement.as_mut() {
+            status.state = WindowOpenState::Maximized;
         }
     }
 

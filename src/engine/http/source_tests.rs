@@ -2,7 +2,7 @@
 //! gives two different resources an identical ETag and length on purpose.
 use super::*;
 use axum::{
-    Router,
+    Extension, Router,
     body::Bytes,
     extract::Path as Route,
     http::{HeaderMap, StatusCode, header},
@@ -20,8 +20,17 @@ fn packet(value: u8) -> [u8; 188] {
     bytes
 }
 
-async fn serve(Route(name): Route<String>, headers: HeaderMap) -> Response {
-    match name.as_str() {
+async fn serve(
+    Route(name): Route<String>,
+    Extension(resource): Extension<Arc<Mutex<&'static str>>>,
+    headers: HeaderMap,
+) -> Response {
+    let name = if name == "asset" {
+        *resource.lock().unwrap()
+    } else {
+        name.as_str()
+    };
+    match name {
         "expired" | "renewed" => return Redirect::temporary("/asset").into_response(),
         "playlist" => return Redirect::temporary("/stream.m3u8").into_response(),
         "stream.m3u8" => {
@@ -30,10 +39,45 @@ async fn serve(Route(name): Route<String>, headers: HeaderMap) -> Response {
         "a.ts" => return packet(1).to_vec().into_response(),
         "b.ts" => return packet(2).repeat(4096).into_response(),
         "denied" => return StatusCode::FORBIDDEN.into_response(),
+        "html" => return axum::response::Html("<html>expired</html>").into_response(),
+        "raw-login" => {
+            let frames = futures_util::stream::iter(
+                [b"\xef\xbb".as_slice(), b"\xbf\n <!", b"DoCtYPe HTML><html>expired</html>"]
+                    .map(Ok::<_, std::convert::Infallible>),
+            );
+            return Response::new(axum::body::Body::from_stream(frames));
+        }
+        "whole" => return vec![0x24; SIZE].into_response(),
+        "ignored-if-range" if headers.contains_key(header::IF_RANGE) => {
+            return vec![0x24; SIZE].into_response();
+        }
+        "hold-tail" if headers.contains_key(header::IF_RANGE) => {
+            use futures_util::StreamExt;
+            let prefix = Bytes::from(vec![0x42; SIZE * 9 / 10]);
+            let stream = futures_util::stream::once(async {
+                Ok::<_, std::convert::Infallible>(prefix)
+            }).chain(futures_util::stream::pending());
+            return Response::builder()
+                .status(StatusCode::PARTIAL_CONTENT)
+                .header(header::CONTENT_RANGE, format!("bytes 0-{}/{SIZE}", SIZE - 1))
+                .header(header::CONTENT_LENGTH, SIZE)
+                .header(header::ETAG, "\"same\"")
+                .body(axum::body::Body::from_stream(stream))
+                .unwrap();
+        }
         _ => {}
     }
-    let byte = if name == "asset" { 0x42 } else { 0x24 };
-    let data = Bytes::from(vec![byte; SIZE]);
+    let byte = if matches!(name, "asset" | "ignored-if-range" | "hold-tail") {
+        0x42
+    } else {
+        0x24
+    };
+    let data = match name {
+        "raw-range" => Bytes::from_static(b" <HTML lang=en><body>expired</body></HTML>"),
+        "length" => Bytes::from(vec![byte; SIZE + 1]),
+        _ => Bytes::from(vec![byte; SIZE]),
+    };
+    let size = data.len();
     let mut response = if let Some((start, end)) = headers
         .get(header::RANGE)
         .and_then(|h| h.to_str().ok())
@@ -46,7 +90,7 @@ async fn serve(Route(name): Route<String>, headers: HeaderMap) -> Response {
             StatusCode::PARTIAL_CONTENT,
             [(
                 header::CONTENT_RANGE,
-                format!("bytes {first}-{last}/{SIZE}"),
+                format!("bytes {first}-{last}/{size}"),
             )],
             data.slice(first..=last),
         )
@@ -54,10 +98,15 @@ async fn serve(Route(name): Route<String>, headers: HeaderMap) -> Response {
     } else {
         data.into_response()
     };
+    let tag = match name {
+        "etag" => "\"changed\"",
+        "weak" => "W/\"same\"",
+        _ => "\"same\"",
+    };
     response
         .headers_mut()
-        .insert(header::ETAG, "\"same\"".parse().expect("ETag"));
-    if name == "other" {
+        .insert(header::ETAG, tag.parse().expect("ETag"));
+    if matches!(name, "other" | "length" | "etag") {
         response.headers_mut().insert(
             header::CONTENT_DISPOSITION,
             "attachment; filename=changed.bin"
@@ -73,6 +122,7 @@ struct Fixture {
     replies: Receiver<Event>,
     root: tempfile::TempDir,
     origin: String,
+    resource: Arc<Mutex<&'static str>>,
 }
 
 impl Fixture {
@@ -91,8 +141,10 @@ impl Fixture {
             .runtime
             .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))?;
         let origin = format!("http://{}", listener.local_addr()?);
+        let resource = Arc::new(Mutex::new("asset"));
+        let state = Extension(resource.clone());
         worker.runtime.spawn(async move {
-            let app = Router::new().route("/{name}", get(serve));
+            let app = Router::new().route("/{name}", get(serve)).layer(state);
             axum::serve(listener, app).await.expect("HTTP server");
         });
         Ok(Self {
@@ -100,6 +152,7 @@ impl Fixture {
             replies,
             root,
             origin,
+            resource,
         })
     }
 
@@ -145,6 +198,22 @@ impl Fixture {
         assert!(self.worker.save());
         Ok(id)
     }
+
+    fn edit(&mut self, gid: &str, source: &str, restart: bool) -> Result<Event> {
+        let (tx, input) = mpsc::channel();
+        tx.send(Command::ChangeSource {
+            gid: gid.into(),
+            source: source.into(),
+            restart,
+        })?;
+        tx.send(Command::Shutdown)?;
+        assert!(!self.worker.drive(&input));
+        assert!(matches!(self.replies.try_recv()?, Event::Ready(_)));
+        assert!(matches!(self.replies.try_recv()?, Event::Snapshot(_)));
+        let event = self.replies.try_recv()?;
+        assert!(matches!(self.replies.try_recv()?, Event::Snapshot(_)));
+        Ok(event)
+    }
 }
 
 #[test]
@@ -181,6 +250,7 @@ fn renewed_ticket_keeps_only_verified_bytes_and_replaces_the_persisted_url() -> 
     tx.send(Command::ChangeSource {
         gid: id.clone(),
         source: new.clone(),
+        restart: false,
     })?;
     tx.send(Command::Shutdown)?;
     assert!(!test.worker.drive(&input));
@@ -205,14 +275,233 @@ fn renewed_ticket_keeps_only_verified_bytes_and_replaces_the_persisted_url() -> 
 }
 
 #[test]
-fn unrelated_resource_resets_progress_and_cannot_rename_or_splice_the_result() -> Result<()> {
+fn checkpoint_guard_rejects_incompatible_edits_without_changing_any_bytes() -> Result<()> {
+    let mut test = Fixture::new()?;
+    let id = test.pause_partial()?;
+    let entry = &test.worker.queue.entries[0];
+    let original = entry.task.clone();
+    let part = entry.part();
+    let map = transfer::checkpoint(&part);
+    let old_map = fs::read(&map)?;
+    let old_part = fs::read(&part)?;
+    let old_queue = fs::read(&test.worker.path)?;
+    for suffix in ["other", "whole", "weak", "length", "etag", "html"] {
+        let replacement = format!("{}/{suffix}?token=secret", test.origin);
+        let err = test
+            .worker
+            .change_source(&id, replacement)
+            .expect_err(suffix);
+        assert!(!format!("{err:#}").contains("secret"));
+        assert_eq!(test.worker.queue.entries[0].task, original);
+        assert_eq!(fs::read(&map)?, old_map);
+        assert_eq!(fs::read(&part)?, old_part);
+        assert_eq!(fs::read(&test.worker.path)?, old_queue);
+    }
+    Ok(())
+}
+
+#[test]
+fn checkpoint_guard_stops_resume_before_incompatible_response_can_replace_a_partial() -> Result<()>
+{
+    let mut test = Fixture::new()?;
+    *test.resource.lock().unwrap() = "hold-tail";
+    test.worker.limiter.set_limit(0);
+    let id = test.add("expired", false)?;
+    test.wait_for(|entry| entry.task.done == (SIZE * 9 / 10) as u64);
+    test.worker.stop(std::slice::from_ref(&id), Status::Paused);
+    assert!(test.worker.save());
+    test.worker.queue = Session::load(&test.worker.path)?;
+    let entry = &test.worker.queue.entries[0];
+    let original = entry.task.clone();
+    assert_eq!(original.done, (SIZE * 9 / 10) as u64);
+    let part = entry.part();
+    let map = transfer::checkpoint(&part);
+    // The same valid JSON, deliberately non-canonical. A failed If-Range
+    // must not rewrite an untouched map, even with equivalent offsets.
+    let mut old_map = fs::read(&map)?;
+    old_map.push(b'\n');
+    fs::write(&map, &old_map)?;
+    let old_part = fs::read(&part)?;
+    for suffix in [
+        "whole",
+        "ignored-if-range",
+        "weak",
+        "length",
+        "etag",
+        "html",
+        "raw-login",
+    ] {
+        *test.resource.lock().unwrap() = suffix;
+        test.worker.resume(vec![id.clone()]);
+        test.wait_for(|entry| matches!(entry.task.status, Status::Complete | Status::Error));
+        let task = &test.worker.queue.entries[0].task;
+        assert_eq!(task.status, Status::Error, "{suffix}");
+        assert_eq!(task.source, original.source);
+        assert_eq!(task.path, original.path);
+        assert_eq!((task.done, task.total), (original.done, original.total));
+        assert_eq!(task.segments, original.segments);
+        assert!(!task.path.exists());
+        assert_eq!(fs::read(&map)?, old_map);
+        assert_eq!(fs::read(&part)?, old_part);
+    }
+    // Some servers honor the first one-byte probe but ignore If-Range.
+    // Verifying the original address must offer a way out of that loop.
+    *test.resource.lock().unwrap() = "ignored-if-range";
+    assert!(matches!(
+        test.edit(&id, &original.source, false)?,
+        Event::SourceConflict { done, total: Some(total), .. }
+            if done == original.done && total == SIZE as u64
+    ));
+    assert_eq!(fs::read(&map)?, old_map);
+    assert_eq!(fs::read(&part)?, old_part);
+    *test.resource.lock().unwrap() = "asset";
+    test.worker.limiter.set_limit(0);
+    test.worker.resume(vec![id]);
+    test.wait_for(|entry| entry.task.status == Status::Complete);
+    assert_eq!(fs::read(original.path)?, vec![0x42; SIZE]);
+    Ok(())
+}
+
+#[test]
+fn checkpoint_guard_honors_an_explicit_html_filename_for_an_opaque_link() -> Result<()> {
+    let mut test = Fixture::new()?;
+    test.worker.add(vec![Submission {
+        source: format!("{}/html", test.origin),
+        filename: Some("article.html".into()),
+        directory: test.root.path().join("downloads"),
+        paused: false,
+        files: None,
+    }]);
+    test.wait_for(|entry| entry.task.status == Status::Complete);
+    let task = &test.worker.queue.entries[0].task;
+    assert_eq!(fs::read(&task.path)?, b"<html>expired</html>");
+    Ok(())
+}
+
+#[test]
+fn checkpoint_guard_rejects_disguised_login_pages_even_on_confirmed_edits() -> Result<()> {
+    for suffix in ["raw-login", "raw-range"] {
+        let mut test = Fixture::new()?;
+        let id = test.pause_partial()?;
+        let entry = &test.worker.queue.entries[0];
+        let original = entry.task.clone();
+        let part = entry.part();
+        let map = transfer::checkpoint(&part);
+        let old_map = fs::read(&map)?;
+        let old_part = fs::read(&part)?;
+        let replacement = format!("{}/{suffix}?token=hidden", test.origin);
+        for restart in [false, true] {
+            let error = test
+                .worker
+                .apply_source(&id, replacement.clone(), restart)
+                .unwrap_err();
+            assert!(error.to_string().contains("网页"), "{suffix}: {error:#}");
+            assert!(!format!("{error:#}").contains("hidden"));
+            assert_eq!(test.worker.queue.entries[0].task, original);
+            assert_eq!(fs::read(&map)?, old_map);
+            assert_eq!(fs::read(&part)?, old_part);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn checkpoint_guard_disguised_login_page_is_not_a_completed_file() -> Result<()> {
+    for suffix in ["raw-login", "raw-range"] {
+        let mut test = Fixture::new()?;
+        test.add(suffix, false)?;
+        test.wait_for(|entry| matches!(entry.task.status, Status::Complete | Status::Error));
+        let entry = &test.worker.queue.entries[0];
+        assert_eq!(entry.task.status, Status::Error, "{suffix}");
+        assert!(entry.task.error.contains("网页"));
+        assert!(!entry.task.path.exists());
+        assert_eq!(fs::metadata(entry.part())?.len(), 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn checkpoint_guard_original_link_rechecks_expiry_and_requires_explicit_consent() -> Result<()> {
+    let mut test = Fixture::new()?;
+    let id = test.pause_partial()?;
+    let entry = &test.worker.queue.entries[0];
+    let original = entry.task.clone();
+    let part = entry.part();
+    let map = transfer::checkpoint(&part);
+    let old_map = fs::read(&map)?;
+    let old_part = fs::read(&part)?;
+    *test.resource.lock().unwrap() = "length";
+    let event = test.edit(&id, &original.source, false)?;
+    assert!(matches!(
+        event,
+        Event::SourceConflict { gid, source, reason, done, total: Some(total) }
+        if gid == id && source == original.source && reason.contains("大小")
+            && done == original.done && total == SIZE as u64 + 1
+    ));
+    *test.resource.lock().unwrap() = "html";
+    let rejected = test.edit(&id, &original.source, true)?;
+    assert!(matches!(
+        rejected,
+        Event::SourceChangeFailed { gid, error } if gid == id && error.contains("网页")
+    ));
+    assert_eq!(Session::load(&test.worker.path)?.entries[0].task, original);
+    assert_eq!(fs::read(&map)?, old_map);
+    assert_eq!(fs::read(&part)?, old_part);
+    *test.resource.lock().unwrap() = "whole";
+    let confirmed = test.edit(&id, &original.source, true)?;
+    assert!(matches!(
+        confirmed,
+        Event::SourceChanged { gid, retained: false } if gid == id
+    ));
+    assert_eq!(fs::metadata(&part)?.len(), 0);
+    assert!(!map.exists());
+    test.worker.limiter.set_limit(0);
+    test.worker.resume(vec![id]);
+    test.wait_for(|entry| entry.task.status == Status::Complete);
+    assert_eq!(fs::read(original.path)?, vec![0x24; SIZE]);
+    Ok(())
+}
+
+#[test]
+fn checkpoint_guard_preserves_bytes_without_a_readable_map() -> Result<()> {
+    let mut test = Fixture::new()?;
+    let id = test.pause_partial()?;
+    let part = test.worker.queue.entries[0].part();
+    let map = transfer::checkpoint(&part);
+    let old_part = fs::read(&part)?;
+    let new = format!("{}/other", test.origin);
+    fs::write(&map, b"invalid checkpoint")?;
+    for broken in [true, false] {
+        if !broken {
+            fs::remove_file(&map)?;
+        }
+        let error = test.worker.change_source(&id, new.clone()).unwrap_err();
+        assert!(error.is::<transfer::SourceConflict>());
+        test.worker.resume(vec![id.clone()]);
+        test.wait_for(|entry| matches!(entry.task.status, Status::Complete | Status::Error));
+        assert_eq!(test.worker.queue.entries[0].task.status, Status::Error);
+        assert_eq!(fs::read(&part)?, old_part);
+        if broken {
+            assert_eq!(fs::read(&map)?, b"invalid checkpoint");
+        } else {
+            assert!(!map.exists());
+        }
+    }
+    assert!(!test.worker.apply_source(&id, new, true)?);
+    assert_eq!(fs::metadata(part)?.len(), 0);
+    Ok(())
+}
+
+#[test]
+fn confirmed_restart_cannot_rename_or_splice_the_result() -> Result<()> {
     let mut test = Fixture::new()?;
     let id = test.pause_partial()?;
     let entry = &mut test.worker.queue.entries[0];
     entry.fail(anyhow::anyhow!("expired"));
     let original_path = entry.task.path.clone();
     let new = format!("{}/other", test.origin);
-    assert!(!test.worker.change_source(&id, new.clone())?);
+    assert!(test.worker.change_source(&id, new.clone()).is_err());
+    assert!(!test.worker.apply_source(&id, new.clone(), true)?);
     let restored = Session::load(&test.worker.path)?;
     let entry = &restored.entries[0];
     assert_eq!(entry.task.status, Status::Paused);
@@ -221,6 +510,7 @@ fn unrelated_resource_resets_progress_and_cannot_rename_or_splice_the_result() -
     assert_eq!(entry.task.source, new);
     assert_eq!(entry.task.path, original_path);
     assert!(!transfer::checkpoint(&entry.part()).exists());
+    assert_eq!(fs::metadata(entry.part())?.len(), 0);
     test.worker.limiter.set_limit(0);
     test.worker.resume(vec![id.clone()]);
     test.wait_for(|entry| entry.task.status == Status::Complete);
@@ -242,6 +532,7 @@ fn unstarted_jobs_reject_dead_links_and_running_jobs_cannot_be_edited() -> Resul
     tx.send(Command::ChangeSource {
         gid: id.clone(),
         source: format!("{}/denied", test.origin),
+        restart: false,
     })?;
     tx.send(Command::Shutdown)?;
     assert!(!test.worker.drive(&input));
@@ -278,6 +569,8 @@ fn rejected_edits_leave_task_and_checkpoint_intact() -> Result<()> {
     let entry = &test.worker.queue.entries[0];
     let map = transfer::checkpoint(&entry.part());
     let before = fs::read(&map)?;
+    let part = entry.part();
+    let bytes = fs::read(&part)?;
     let task = entry.task.clone();
     for source in [
         "file:///outside".into(),
@@ -298,13 +591,14 @@ fn rejected_edits_leave_task_and_checkpoint_intact() -> Result<()> {
     );
     let valid = test.worker.path.clone();
     test.worker.path = valid.join("queue.json");
-    for suffix in ["renewed", "other"] {
+    for (suffix, restart) in [("renewed", false), ("other", true)] {
         assert!(
             test.worker
-                .change_source(&id, format!("{}/{suffix}", test.origin))
+                .apply_source(&id, format!("{}/{suffix}", test.origin), restart)
                 .is_err()
         );
         assert_eq!(fs::read(&map)?, before);
+        assert_eq!(fs::read(&part)?, bytes);
         assert_eq!(test.worker.queue.entries[0].task, task);
         assert_eq!(Session::load(&valid)?.entries[0].task, task);
     }

@@ -1,7 +1,10 @@
-//! Deliberate one-link previews. The download form stays beneath this panel.
+//! One explicit preview at a time, with the draft and saved choices underneath.
 //! Dropping an editor cancels its network request and discards late replies.
 use super::*;
 use crate::engine::http::inspect::{self as probe, Info, Preview, Stream, Support};
+use crate::model::{Submission, variant_origin};
+use anyhow::{Result, ensure};
+use gpui_component::scroll::Scrollbar;
 use options::{group, minor, muted};
 use std::rc::Rc;
 use tokio::sync::oneshot;
@@ -9,8 +12,55 @@ use tokio::sync::oneshot;
 pub(super) struct Editor {
     source: String,
     back: Option<(String, Vec<Stream>)>,
+    name: Option<String>,
+    selected: Option<String>,
     id: Rc<()>,
     state: State,
+    scroll: ScrollHandle,
+}
+
+impl Editor {
+    pub(super) fn origin(&self) -> &str {
+        self.back.as_ref().map_or(&self.source, |(url, _)| url)
+    }
+
+    fn stream(&self) -> Option<&Stream> {
+        self.back
+            .as_ref()?
+            .1
+            .iter()
+            .find(|s| s.source == self.source)
+    }
+}
+
+/// The draft always displays the user's original URL. The pinned selection
+/// travels only with a matching submission, never with a neighbouring row.
+pub(super) struct Choice {
+    source: String,
+    pub(super) summary: String,
+}
+
+impl Choice {
+    pub(super) fn from_stream(stream: &Stream) -> Self {
+        Self {
+            source: stream.source.clone(),
+            summary: stream_summary(stream),
+        }
+    }
+
+    pub(super) fn applies_to(&self, source: &str) -> bool {
+        let original = variant_origin(&self.source);
+        original != self.source && original == variant_origin(source)
+    }
+
+    pub(super) fn apply(&self, item: &mut Submission) -> Result<()> {
+        ensure!(
+            self.applies_to(&item.source),
+            "链接已更改，请重新选择清晰度和音轨"
+        );
+        item.source.clone_from(&self.source);
+        Ok(())
+    }
 }
 
 enum State {
@@ -27,17 +77,29 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         self.focus.focus(window);
-        self.request_preview(source, None, cx);
+        self.request_preview(source, None, ScrollHandle::new(), cx);
     }
 
     fn request_preview(
         &mut self,
         source: String,
         back: Option<(String, Vec<Stream>)>,
+        scroll: ScrollHandle,
         cx: &mut Context<Self>,
     ) {
         let id = Rc::new(());
-        let task = probe::input(&source)
+        let origin = back.as_ref().map_or(&source, |(url, _)| url);
+        let name = crate::engine::http::is_media(origin).then(|| incoming::describe(origin).0);
+        let selected = self
+            .media_choice(origin)
+            .map(|choice| choice.source.clone())
+            .or_else(|| (variant_origin(origin) != origin).then(|| origin.clone()));
+        let address = if back.is_some() {
+            &source
+        } else {
+            variant_origin(&source)
+        };
+        let task = probe::input(address)
             .and_then(|url| probe::start(url, self.store.settings().extra.network.clone()));
         let state = match task {
             Ok((cancel, result)) => {
@@ -54,6 +116,13 @@ impl Desktop {
                             .as_mut()
                             .filter(|e| Rc::ptr_eq(&expected, &e.id))
                         {
+                            if let State::Ready(Preview::Master(streams)) = &value
+                                && let Some(index) = streams
+                                    .iter()
+                                    .position(|s| Some(&s.source) == editor.selected.as_ref())
+                            {
+                                editor.scroll.scroll_to_item(index);
+                            }
                             editor.state = if editor.back.is_some()
                                 && matches!(value, State::Ready(Preview::Master(_)))
                             {
@@ -73,8 +142,11 @@ impl Desktop {
         self.inspect = Some(Editor {
             source,
             back,
+            name,
+            selected,
             id,
             state,
+            scroll,
         });
         cx.notify();
     }
@@ -90,7 +162,8 @@ impl Desktop {
             return;
         };
         let back = (editor.source.clone(), std::mem::take(streams));
-        self.request_preview(source, Some(back), cx);
+        let scroll = editor.scroll.clone();
+        self.request_preview(source, Some(back), scroll, cx);
     }
 
     fn previous_streams(&mut self, cx: &mut Context<Self>) {
@@ -107,11 +180,14 @@ impl Desktop {
     pub(super) fn confirm_inspect(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = &self.inspect else { return };
         if let State::Ready(Preview::File(file)) = &editor.state {
-            if editor.back.is_some() {
-                // Choosing a stream must not silently replace an existing custom name.
-                self.finish_inspect(Some(editor.source.clone()), None, w, cx);
-            } else if let Some(name) = &file.name {
+            if let Some(stream) = editor.stream() {
+                self.finish_inspect(Some(Choice::from_stream(stream)), None, w, cx);
+            } else if self.capture.as_ref().is_none_or(|offers| offers.editing)
+                && let Some(name) = &file.name
+            {
                 self.finish_inspect(None, Some(name.clone()), w, cx);
+            } else {
+                self.finish_inspect(None, None, w, cx);
             }
         }
     }
@@ -121,6 +197,13 @@ impl Desktop {
             return div().into_any_element();
         };
         let from_master = editor.back.is_some();
+        let in_list = self.capture.as_ref().is_some_and(|offers| !offers.editing);
+        let media = editor.name.is_some();
+        let title = if media {
+            "清晰度和音轨"
+        } else {
+            "解析链接"
+        };
         let content = match &editor.state {
             State::Loading { .. } => status(
                 "clock",
@@ -129,26 +212,28 @@ impl Desktop {
                 "可随时取消，不会添加下载任务。",
             ),
             State::Error(reason) => status("alert", RED, "无法完成解析", reason),
-            State::Ready(Preview::File(file)) => {
-                let stream = editor
-                    .back
-                    .as_ref()
-                    .and_then(|(_, streams)| streams.iter().find(|s| s.source == editor.source));
-                file_details(file, stream)
-            }
-            State::Ready(Preview::Master(streams)) => stream_list(streams, cx),
+            State::Ready(Preview::File(file)) => file_details(file, editor.stream()),
+            State::Ready(Preview::Master(streams)) => stream_list(
+                streams,
+                editor.selected.as_deref(),
+                editor.name.as_deref().unwrap_or("选择媒体版本"),
+                &editor.scroll,
+                cx,
+            ),
         };
         let action = match &editor.state {
-            State::Ready(Preview::File(_)) if from_master => Some("采用此清晰度"),
+            State::Ready(Preview::File(_)) if from_master => Some("使用此选项"),
+            State::Ready(Preview::File(_)) if in_list => None,
             State::Ready(Preview::File(file)) if file.name.is_some() => Some("填入文件名"),
             _ => None,
         };
         let previous = from_master.then(|| {
-            minor("inspect-return", "返回清晰度列表")
+            minor("inspect-return", "返回选项列表")
                 .on_click(cx.listener(|this, _, _, cx| this.previous_streams(cx)))
         });
         let close = match &editor.state {
             State::Loading { .. } => "取消解析",
+            _ if action.is_none() && in_list => "返回列表",
             _ if action.is_none() => "返回新建",
             _ => "取消",
         };
@@ -159,7 +244,11 @@ impl Desktop {
                     .px(px(24.))
                     .h(px(74.))
                     .flex_shrink_0()
-                    .child(panels::panel_title("link", "解析链接", BLUE))
+                    .child(panels::panel_title(
+                        if media { "play" } else { "link" },
+                        title,
+                        BLUE,
+                    ))
                     .child(div().flex_1())
                     .child(muted("仅预览，不会开始下载")),
             )
@@ -179,7 +268,7 @@ impl Desktop {
                             d.child(button("inspect-retry", "重新解析", true).on_click(
                                 cx.listener(|this, _, _, cx| {
                                     if let Some(e) = this.inspect.take() {
-                                        this.request_preview(e.source, e.back, cx);
+                                        this.request_preview(e.source, e.back, e.scroll, cx);
                                     }
                                 }),
                             ))
@@ -220,11 +309,56 @@ fn field(label: &'static str, text: String) -> Div {
         .child(
             div()
                 .w(px(76.))
+                .flex_shrink_0()
                 .text_size(px(13.))
                 .text_color(rgb(GRAY))
                 .child(label),
         )
-        .child(div().min_w_0().flex_1().truncate().child(text))
+        .child(if label == "建议文件名" {
+            filename::label("suggested-name", &text)
+                .flex_1()
+                .into_any_element()
+        } else {
+            div()
+                .min_w_0()
+                .flex_1()
+                .truncate()
+                .child(text)
+                .into_any_element()
+        })
+}
+
+fn bitrate(rate: u64) -> String {
+    match rate {
+        0 => "码率未知".into(),
+        1..1_000_000 => format!("{} kb/s", rate.div_ceil(1000)),
+        _ => format!("{:.2} Mb/s", rate as f64 / 1_000_000.),
+    }
+}
+
+fn audio_description(stream: &Stream) -> String {
+    match stream
+        .language
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(language) => format!("{} · {language}", stream.audio),
+        None => stream.audio.to_string(),
+    }
+}
+
+fn stream_summary(stream: &Stream) -> String {
+    let mut description = bitrate(stream.bitrate);
+    if let Some((_, height)) = stream.resolution {
+        description = format!("{height}p · {description}");
+    }
+    description.push_str(" · ");
+    description.push_str(&audio_description(stream));
+    if stream.subtitles {
+        description.push_str(" · 不下载字幕");
+    }
+    description
 }
 
 fn file_details(info: &Info, stream: Option<&Stream>) -> Div {
@@ -247,13 +381,21 @@ fn file_details(info: &Info, stream: Option<&Stream>) -> Div {
         ),
     };
     let silent = stream.is_some_and(|s| s.audio == "可能无声");
-    let note = if silent {
-        "该码流只声明了视频编码，成片可能没有声音。可返回列表选择含音轨的清晰度。"
+    let mut note = if silent {
+        "只检测到视频编码，下载后可能没有声音。可以返回选择其他音轨。"
+    } else if stream.is_some_and(|s| s.audio == "合并音轨") {
+        "已检查视频和独立音轨清单，下载时将合并到同一文件。"
+    } else if stream.is_some_and(|s| s.audio == "音频") {
+        "此选项只下载音频，不含视频画面。"
     } else if info.kind == "text/html" {
         "该链接返回网页内容，请确认是否为需要的文件。"
     } else {
         explanation
-    };
+    }
+    .to_owned();
+    if stream.is_some_and(|s| s.subtitles) {
+        note.push_str("清单包含字幕，本次不会下载字幕。");
+    }
     col()
         .gap(px(12.))
         .child(
@@ -263,17 +405,11 @@ fn file_details(info: &Info, stream: Option<&Stream>) -> Div {
                     "建议文件名",
                     info.name.clone().unwrap_or_else(|| "保存时自动命名".into()),
                 ))
-                .child(field("响应站点", info.host.clone()))
-                .child(field(
-                    "文件类型",
-                    match stream {
-                        Some(s) => match s.resolution {
-                            Some((w, h)) => format!("{} · {w} × {h} · {}", info.kind, s.audio),
-                            None => format!("{} · {}", info.kind, s.audio),
-                        },
-                        None => info.kind.clone(),
-                    },
-                ))
+                .child(match stream {
+                    Some(s) => field("媒体选项", stream_summary(s)),
+                    None => field("响应站点", info.host.clone()),
+                })
+                .child(field("文件类型", info.kind.clone()))
                 .child(field(
                     "文件大小",
                     info.size.map(bytes).unwrap_or_else(|| "未知".into()),
@@ -287,52 +423,87 @@ fn file_details(info: &Info, stream: Option<&Stream>) -> Div {
         )
 }
 
-fn stream_list(streams: &[Stream], cx: &Context<Desktop>) -> Div {
+fn stream_list(
+    streams: &[Stream],
+    selected: Option<&str>,
+    name: &str,
+    scroll: &ScrollHandle,
+    cx: &Context<Desktop>,
+) -> Div {
     let mut list = col()
         .id("inspect-streams")
-        .min_h_0()
-        .flex_1()
+        .size_full()
+        .track_scroll(scroll)
         .overflow_y_scroll();
     for (i, s) in streams.iter().enumerate() {
-        let size = s
-            .resolution
-            .map_or_else(|| format!("码流 {}", i + 1), |(w, h)| format!("{w} × {h}"));
-        let rate = if s.bitrate >= 1_000_000 {
-            format!("{:.2} Mb/s", s.bitrate as f64 / 1_000_000.)
+        let size = match s.resolution {
+            Some((w, h)) => format!("{w} × {h}"),
+            None if s.audio == "音频" => "仅音频".to_owned(),
+            None => format!("码流 {}", i + 1),
+        };
+        let current = selected == Some(s.source.as_str());
+        let subtitles = if s.subtitles {
+            "有字幕"
         } else {
-            format!("{} kb/s", s.bitrate.div_ceil(1000))
+            "未标注字幕"
         };
         list = list.child(
             row()
                 .id(("inspect-option", i))
                 .flex_shrink_0()
                 .cursor_pointer()
-                .h(px(48.))
-                .px(px(10.))
-                .gap(px(9.))
+                .h(px(54.))
+                .pl(px(12.))
+                .pr(px(14.))
+                .gap(px(10.))
                 .rounded(px(10.))
-                .hover(|d| d.bg(rgba(0xffffffd0)))
+                .when(current, |d| d.bg(glass::tint(112., 0xd3eaff9c, 0xe2f2ff62)))
+                .hover(|d| d.bg(rgba(0xb6dcff55)))
+                .active(|d| d.bg(rgba(0x96c9ff65)))
                 .child(
-                    div()
+                    col()
+                        .w(px(150.))
+                        .flex_shrink_0()
+                        .child(div().truncate().font_weight(FontWeight::MEDIUM).child(size))
+                        .child(muted(bitrate(s.bitrate)).truncate()),
+                )
+                .child(
+                    col()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(size),
-                )
-                .child(muted(rate).w(px(94.)).truncate())
-                .child(
-                    muted(s.audio)
-                        .w(px(90.))
-                        .when(s.audio == "可能无声", |d| d.text_color(rgb(0xb55219))),
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .truncate()
+                                .when(s.audio == "可能无声", |d| d.text_color(rgb(0xb55219)))
+                                .child(audio_description(s)),
+                        )
+                        .child(muted(subtitles)),
                 )
                 .child(
                     div()
+                        .flex_shrink_0()
                         .text_size(px(13.))
                         .text_color(rgb(BLUE))
-                        .child("检查清单"),
+                        .child(if current {
+                            "当前选择"
+                        } else {
+                            "检查清单"
+                        }),
                 )
-                .child(icon("chevron-right", 14., BLUE))
+                .child(icon(
+                    if current {
+                        "check-circle"
+                    } else {
+                        "chevron-right"
+                    },
+                    14.,
+                    BLUE,
+                ))
+                .when(s.language.is_some(), |d| {
+                    let tracks = stream_summary(s);
+                    d.tooltip(move |window, cx| filename::tip(&tracks, window, cx))
+                })
                 .on_click(cx.listener(move |this, _, _, cx| this.inspect_stream(i, cx))),
         );
     }
@@ -342,11 +513,26 @@ fn stream_list(streams: &[Stream], cx: &Context<Desktop>) -> Div {
         .child(
             row()
                 .gap(px(9.))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child("选择清晰度"))
-                .child(muted(format!("{} 个可选码流", streams.len()))),
+                .child(
+                    filename::label("inspect-source", name)
+                        .flex_1()
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
+                .child(muted(format!("共 {} 项", streams.len())).flex_shrink_0()),
         )
-        .child(group().flex_1().min_h_0().px(px(6.)).py(px(6.)).child(list))
-        .child(muted(
-            "点击一项检查对应点播清单。已过滤需要单独合并音视频的码流。",
-        ))
+        .child(
+            group()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .px(px(6.))
+                .py(px(6.))
+                .child(list)
+                .child(Scrollbar::vertical(scroll)),
+        )
+        .child(muted(if streams.iter().any(|s| s.subtitles) {
+            "点击检查所选清单。字幕仅供提示，不会随视频下载。"
+        } else {
+            "点击检查所选清单。确认下载前不会读取媒体分片。"
+        }))
 }

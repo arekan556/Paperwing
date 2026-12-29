@@ -1373,7 +1373,7 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         }
 
         if !self.state.metadata.info.info().private
-            && hs.m.ut_pex.is_some()
+            && hs.m.ut_pex.is_some_and(|id| id != 0)
             && !self.pex_task_started.swap(true, Ordering::Relaxed)
         {
             spawn_with_cancel(

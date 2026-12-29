@@ -14,7 +14,9 @@ use url::Url;
 pub const MAX_MANIFEST: usize = 128 * 1024;
 pub const MAX_IMAGE: usize = 192 * 1024 * 1024;
 pub const MAX_ARTIFACT: usize = 196 * 1024 * 1024;
-pub const APPLICATION: &str = "peregrine-falcon";
+// The old product shared this signing key but shipped a different executable.
+// A signature is valid for this client only when the application ID also matches.
+pub const APPLICATION: &str = "paperwing";
 pub const PLATFORM: &str = "windows-x64";
 pub const SCHEMA: u8 = 1;
 pub const MAX_DAYS: i64 = 180;
@@ -565,6 +567,10 @@ mod tests {
         let key = ephemeral();
         let public = key.public_key().as_ref();
         let mut invalid = vec![
+            Manifest {
+                application: "peregrine-falcon".into(),
+                ..release()
+            },
             Manifest {
                 application: "other".into(),
                 ..release()

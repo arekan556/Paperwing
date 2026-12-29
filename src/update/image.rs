@@ -11,10 +11,12 @@ use std::{
 };
 
 pub const MAX_IMAGE: usize = 192 * 1024 * 1024;
-pub const APP: &str = "Peregrine Falcon.exe";
+pub const APP: &str = "Paperwing.exe";
+const PREVIOUS_APP: &str = "Peregrine Falcon.exe";
 const SUMS: &str = "SHA256SUMS";
 const DIRS: &[&str] = &["browser", "browser/extension", "browser/extension/icons"];
 const EXTENSION_MANIFEST: &str = "browser/extension/manifest.json";
+const CAPTURE: &str = "browser/extension/capture.js";
 const OBSERVER: &str = "browser/extension/observer.js";
 const OVERLAY: &str = "browser/extension/overlay.js";
 
@@ -28,7 +30,7 @@ const FILES: &[&str] = &[
     "browser/register.ps1",
     "browser/unregister.ps1",
     "browser/extension/background.js",
-    "browser/extension/capture.js",
+    CAPTURE,
     "browser/extension/common.js",
     EXTENSION_MANIFEST,
     OBSERVER,
@@ -61,6 +63,10 @@ fn check_required(files: &[(&str, &[u8])]) -> Result<()> {
     ensure!(bytes.len() <= 64 * 1024, "浏览器扩展清单过大");
     let manifest: serde_json::Value =
         serde_json::from_slice(bytes).context("无法解析浏览器扩展清单")?;
+    ensure!(
+        manifest["name"] == "Paperwing" && manifest["manifest_version"] == 3,
+        "需要 Paperwing 浏览器扩展"
+    );
     let has = |name: &str| files.iter().any(|file| file.0 == name);
     let observed = manifest["optional_permissions"]
         .as_array()
@@ -69,10 +75,11 @@ fn check_required(files: &[(&str, &[u8])]) -> Result<()> {
         has(OBSERVER) == observed && has(OVERLAY) == observed,
         "浏览器扩展清单与 observer.js、overlay.js 不匹配"
     );
+    ensure!(!observed || has(CAPTURE), "浏览器扩展缺少 capture.js");
     for &name in FILES {
         if !matches!(
             name,
-            "browser/extension/capture.js" | OBSERVER | OVERLAY | "THIRD-PARTY-NOTICES.txt"
+            CAPTURE | OBSERVER | OVERLAY | "THIRD-PARTY-NOTICES.txt"
         ) {
             ensure!(has(name), "更新包缺少 {name}");
         }
@@ -209,11 +216,18 @@ fn managed_files(dir: &Path) -> Result<Vec<(&'static str, File)>> {
             } else {
                 format!("{prefix}/{leaf}")
             };
+            // A mixed installation shares browser scripts between two executables.
+            // Refuse it rather than changing files used by the previous program.
+            let normalized = name.trim_end_matches([' ', '.']);
+            ensure!(
+                !normalized.eq_ignore_ascii_case(PREVIOUS_APP),
+                "检测到旧版程序，请将 Paperwing 完整解压到独立目录"
+            );
             let Some(&key) = FILES
                 .iter()
                 .chain(DIRS)
                 .chain([&SUMS])
-                .find(|key| key.eq_ignore_ascii_case(name.trim_end_matches([' ', '.'])))
+                .find(|key| key.eq_ignore_ascii_case(normalized))
             else {
                 continue;
             };
@@ -369,7 +383,7 @@ pub(super) mod tests {
     use super::*;
 
     const LEGACY_MANIFEST: &[u8] =
-        br#"{"manifest_version":3,"version":"1.0.0","optional_permissions":["downloads"]}"#;
+        br#"{"manifest_version":3,"name":"Paperwing","version":"1.0.0","optional_permissions":["downloads"]}"#;
 
     pub(crate) fn package() -> Result<tempfile::TempDir> {
         let dir = tempfile::tempdir()?;
@@ -424,7 +438,7 @@ pub(super) mod tests {
                 .map(|line| &line[66..])
                 .eq(FILES.iter().copied())
         );
-        assert!(sums.contains("  Peregrine Falcon.exe\r\nba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  LICENSE\r\n"));
+        assert!(sums.contains("  Paperwing.exe\r\nba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  LICENSE\r\n"));
         use_legacy_extension(src)?;
         assert_eq!(unpack(&pack(src)?)?.len(), 18);
         fs::remove_file(src.join("browser/extension/capture.js"))?;
@@ -460,6 +474,26 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn paperwing_rejects_mixed_bundles_and_incomplete_or_foreign_extensions() -> Result<()> {
+        let dir = package()?;
+        let root = dir.path();
+        let legacy = root.join(PREVIOUS_APP);
+        fs::copy(root.join(APP), &legacy)?;
+        assert!(list(root).is_err());
+        assert!(pack(root).is_err());
+        fs::remove_file(legacy)?;
+        fs::remove_file(root.join(CAPTURE))?;
+        assert!(pack(root).is_err());
+        fs::write(root.join(CAPTURE), b"abc")?;
+        let mut ext: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join(EXTENSION_MANIFEST))?)?;
+        ext["name"] = "Other".into();
+        fs::write(root.join(EXTENSION_MANIFEST), serde_json::to_vec(&ext)?)?;
+        assert!(pack(root).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn new_manifest_requires_both_scripts_even_if_both_are_missing() -> Result<()> {
         for first in [OBSERVER, OVERLAY] {
             let dir = package()?;
@@ -484,6 +518,8 @@ pub(super) mod tests {
         for name in [
             "",
             "../LICENSE",
+            PREVIOUS_APP,
+            "paperwing.exe",
             "C:/LICENSE",
             "/LICENSE",
             "LICENSE:stream",
@@ -532,7 +568,12 @@ pub(super) mod tests {
             assert!(extract(&bytes, dst.path()).is_err());
         };
         check(&files, b"trailing");
-        for missing in [&[OBSERVER][..], &[OVERLAY][..], &[OBSERVER, OVERLAY][..]] {
+        for missing in [
+            &[CAPTURE][..],
+            &[OBSERVER][..],
+            &[OVERLAY][..],
+            &[OBSERVER, OVERLAY][..],
+        ] {
             let mut partial = files.clone();
             partial.retain(|file| !missing.contains(&file.0));
             check(&partial, b"");

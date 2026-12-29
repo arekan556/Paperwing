@@ -1,6 +1,8 @@
 use super::*;
 use tempfile::tempdir;
 
+mod recycle;
+
 #[test]
 fn invalid_or_unavailable_feed_does_not_disable_transfers() -> Result<()> {
     let dir = tempdir()?;
@@ -191,6 +193,63 @@ fn progress_is_visible_without_rewriting_history_and_terminal_bytes_survive_rest
     let store = Store::open(dir.path())?;
     assert_eq!(store.tasks(), &[running]);
     assert!(!store.live("a"));
+    Ok(())
+}
+
+#[test]
+fn bt_reselect_persists_only_the_file_filter_across_restarts() -> Result<()> {
+    let dir = tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let mut task = sample("bt-existing", Status::Paused);
+    let base = "magnet:?xt=urn:btih:636c524239ee237a751a42ebed9e17e0dd1bb584&dn=keep%20name&tr=https%3A%2F%2Ftracker.invalid%2Fa%3Fx%3D1";
+    task.source = format!("{base}&so=2#part");
+    task.total = 128;
+    store.ingest(vec![task.clone()])?;
+
+    // The size may stay constant when swapping two files of equal length.
+    for suffix in ["&so=4", "&so=2-4", "", "&so=0,4"] {
+        task.source = format!("{base}{suffix}#part");
+        store.ingest(vec![task.clone()])?;
+        assert_eq!(row(&store, &task.gid).source, task.source);
+        drop(store);
+        store = Store::open(dir.path())?;
+        assert_eq!(store.tasks().len(), 1);
+        assert_eq!(row(&store, &task.gid).source, task.source);
+    }
+    Ok(())
+}
+
+#[test]
+fn bt_reselect_does_not_replace_unrelated_sources_or_signed_parameters() -> Result<()> {
+    let dir = tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let mut old = sample("bt-existing", Status::Paused);
+    old.source = "magnet:?xt=urn:btih:636c524239ee237a751a42ebed9e17e0dd1bb584&dn=keep%20name&tr=https%3A%2F%2Ftracker.invalid%2Fa&so=2#part".into();
+    store.ingest(vec![old.clone()])?;
+    let next = old.source.replace("so=2", "so=4");
+    for source in [
+        next.replace("636c5242", "636c5243"),
+        next.replace("keep%20name", "keep+name"),
+        next.replace("%2F", "%2f"),
+        next.replace("#part", "#other"),
+        next.replace("so=4", "so=4&so=6"),
+        next.replace("so=4", "so=8-1"),
+        String::new(),
+    ] {
+        store.ingest(vec![Task {
+            source,
+            ..old.clone()
+        }])?;
+        assert_eq!(row(&store, &old.gid).source, old.source);
+    }
+    old.gid = "bt-restored".to_owned();
+    old.source = dir.path().join("本地.torrent").display().to_string();
+    store.ingest(vec![old.clone()])?;
+    store.ingest(vec![Task {
+        source: next,
+        ..old.clone()
+    }])?;
+    assert_eq!(row(&store, &old.gid).source, old.source);
     Ok(())
 }
 

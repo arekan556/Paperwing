@@ -1,3 +1,4 @@
+// Modified for Peregrine Falcon. See ../../../PEREGRINE.md.
 use std::{
     net::SocketAddr,
     sync::Arc,
@@ -274,6 +275,17 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
             let mut write_buf = Box::new([0u8; MAX_MSG_LEN]);
             let handshake = Handshake::new(self.info_hash, self.peer_id);
             let hsz = handshake.serialize_unchecked_len(&mut *write_buf);
+            let failed = |e: &Error| {
+                if matches!(
+                    e,
+                    Error::ReadHandshake(_)
+                        | Error::WriteHandshake(_)
+                        | Error::PeerDisconnectedReadingHandshake
+                        | Error::Timeout(_)
+                ) {
+                    self.connector.note_handshake(self.addr, ckind, false);
+                }
+            };
             with_timeout(
                 "writing",
                 rwtimeout,
@@ -281,10 +293,14 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                     .write_all(&write_buf[..hsz])
                     .map_err(Error::WriteHandshake),
             )
-            .await?;
+            .await
+            .inspect_err(failed)?;
 
             let mut read_buf = ReadBuf::new();
-            let h = read_buf.read_handshake(&mut read, rwtimeout).await?;
+            let h = read_buf
+                .read_handshake(&mut read, rwtimeout)
+                .await
+                .inspect_err(failed)?;
             let handshake_supports_extended = h.supports_extended();
             trace!(
                 peer_id=?h.peer_id,
@@ -299,6 +315,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                 return Err(Error::ConnectingToOurselves);
             }
 
+            self.connector.note_handshake(self.addr, ckind, true);
             self.handler.on_handshake(h, ckind).map_err(Error::Anyhow)?;
             if encrypted {
                 self.handler.on_encrypted();
@@ -337,7 +354,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
             .read_write_timeout
             .unwrap_or_else(|| Duration::from_secs(10));
 
-        let extended_handshake: RwLock<Option<PeerExtendedMessageIds>> = RwLock::new(None);
+        let extended_handshake = RwLock::new(PeerExtendedMessageIds::default());
         let extended_handshake_ref = &extended_handshake;
         let supports_extended = handshake_supports_extended;
 
@@ -423,15 +440,24 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                 let mut uploaded_add = None;
 
                 trace!("about to send: {:?}", &req);
-                let ext_msg_ids = &|| {
-                    extended_handshake_ref
-                        .read()
-                        .as_ref()
-                        .map(|e| *e)
-                        .unwrap_or_default()
-                };
+                let ids = *extended_handshake_ref.read();
+                let ext_msg_ids = &|| ids;
 
                 let len = match req {
+                    // An extension may be switched off while a write is queued.
+                    // ID zero is reserved for the extension handshake itself.
+                    WriterRequest::UtPex(_)
+                    | WriterRequest::Message(Message::Extended(ExtendedMessage::UtPex(_)))
+                        if ids.ut_pex == Some(0) =>
+                    {
+                        continue;
+                    }
+                    WriterRequest::UtMetadata(_)
+                    | WriterRequest::Message(Message::Extended(ExtendedMessage::UtMetadata(_)))
+                        if ids.ut_metadata == Some(0) =>
+                    {
+                        continue;
+                    }
                     WriterRequest::Message(msg) => msg.serialize(&mut *write_buf, ext_msg_ids)?,
                     WriterRequest::UtMetadata(utm) => {
                         Message::Extended(ExtendedMessage::UtMetadata(utm.as_borrowed()))
@@ -516,16 +542,29 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
         };
 
         let reader = async move {
+            let mut metadata_size = None;
+            let mut reqq = None;
             loop {
                 let message = read_buf.read_message(&mut read, rwtimeout).await?;
                 trace!("received: {:?}", &message);
 
                 tokio::task::yield_now().await;
 
-                if let Message::Extended(ExtendedMessage::Handshake(h)) = &message {
-                    *extended_handshake_ref.write() = Some(h.peer_extended_messages());
+                if let Message::Extended(ExtendedMessage::Handshake(mut h)) = message {
+                    // BEP 10 handshakes can arrive in parts. Missing fields
+                    // retain their previous values, including explicit disables.
+                    {
+                        let mut ids = extended_handshake_ref.write();
+                        ids.ut_metadata = h.m.ut_metadata.or(ids.ut_metadata);
+                        ids.ut_pex = h.m.ut_pex.or(ids.ut_pex);
+                        h.m = *ids;
+                    }
+                    metadata_size = h.metadata_size.or(metadata_size);
+                    reqq = h.reqq.or(reqq);
+                    h.metadata_size = metadata_size;
+                    h.reqq = reqq;
                     self.handler
-                        .on_extended_handshake(h)
+                        .on_extended_handshake(&h)
                         .map_err(Error::Anyhow)?;
                 } else {
                     self.handler

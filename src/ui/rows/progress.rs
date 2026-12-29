@@ -9,6 +9,7 @@ pub(super) struct Progress {
     target: f32,
     total: u64,
     since: Instant,
+    speed: f32,
 }
 
 impl Progress {
@@ -18,6 +19,7 @@ impl Progress {
             target: fraction,
             total,
             since: now,
+            speed: 0.,
         }
     }
 
@@ -26,25 +28,43 @@ impl Progress {
             // A different resource or a restart can invalidate older bytes.
             *self = Self::new(target, total, now);
         } else if target > self.target {
-            let current = self.sample(now);
+            let (current, speed) = self.sample(now);
             *self = Self::new(target, total, now);
             // Large files can advance by fractions of a pixel per update.
             if (target - current) * width >= 0.5 {
                 self.from = current;
+                self.speed = speed.min(3. * (target - current));
+                return current;
             }
         }
-        self.sample(now)
+        self.sample(now).0
     }
 
-    fn sample(&self, now: Instant) -> f32 {
+    // Speed is measured in fractions of a file per interpolation interval.
+    fn sample(&self, now: Instant) -> (f32, f32) {
         let elapsed = now.saturating_duration_since(self.since);
         if elapsed >= INTERVAL || self.from == self.target {
-            return self.target;
+            return (self.target, 0.);
         }
-        // Near-linear at cruising speed, with a soft landing on stalls.
+        // Accelerate from the last painted speed, cruise between reports,
+        // then brake to rest. The area under the velocity curve is exactly
+        // the confirmed byte delta, even when the next report never comes.
+        const RAMP: f32 = 0.2;
         let t = elapsed.as_secs_f32() / INTERVAL.as_secs_f32();
-        let eased = t + 0.25 * t * (1. - t);
-        (self.from + (self.target - self.from) * eased).min(self.target)
+        let cruise = (self.target - self.from - self.speed * RAMP * 0.5) / (1. - RAMP);
+        let (position, speed) = if t < RAMP {
+            let speed = self.speed + (cruise - self.speed) * (t / RAMP);
+            (self.from + (self.speed + speed) * t * 0.5, speed)
+        } else if t < 1. - RAMP {
+            (
+                self.from + self.speed * RAMP * 0.5 + cruise * (t - RAMP * 0.5),
+                cruise,
+            )
+        } else {
+            let speed = cruise * ((1. - t) / RAMP);
+            (self.target - speed * (1. - t) * 0.5, speed)
+        };
+        (position.min(self.target), speed)
     }
 }
 
@@ -61,6 +81,38 @@ pub(in crate::ui) fn percentage(fraction: f32, done: u64, total: u64) -> String 
 #[cfg(test)]
 mod tests {
     use super::{Duration, INTERVAL, Instant, Progress, percentage};
+
+    #[test]
+    fn a_new_byte_report_does_not_suddenly_accelerate_the_bar() {
+        let start = Instant::now();
+        let mut bar = Progress::new(0., 100, start);
+        bar.advance(0.25, 100, 640., start);
+        let next = start + Duration::from_millis(80);
+        let delta = Duration::from_millis(1);
+        let before = bar.advance(0.25, 100, 640., next - delta);
+        let position = bar.advance(0.5, 100, 640., next);
+        let after = bar.advance(0.5, 100, 640., next + delta);
+        let incoming = position - before;
+        let outgoing = after - position;
+        assert!(incoming > 0.);
+        assert!((outgoing - incoming).abs() < incoming * 0.05);
+    }
+
+    #[test]
+    fn a_stall_brakes_before_the_last_confirmed_byte() {
+        let start = Instant::now();
+        let mut bar = Progress::new(0., 100, start);
+        let mut at = |ms| bar.advance(0.5, 100, 640., start + Duration::from_millis(ms));
+        assert_eq!(at(0), 0.);
+        let before = at(76);
+        let cruise = at(92) - before;
+        let slowing = at(174);
+        assert!(cruise > 0.);
+        assert!(slowing < 0.5);
+        assert!(0.5 - slowing < cruise * 0.4);
+        assert_eq!(at(190), 0.5);
+        assert_eq!(at(1000), 0.5);
+    }
 
     #[test]
     fn one_sample_settles_without_restarting_on_redraw() {

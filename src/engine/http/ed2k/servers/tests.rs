@@ -126,8 +126,8 @@ async fn accept_login(listener: &TcpListener) -> TcpStream {
     // Check exact wire bytes independently of the production tag decoder.
     let mut expected = IDENTITY.to_vec();
     expected.extend_from_slice(&[0, 0, 0, 0, 0x36, 0x12, 4, 0, 0, 0]);
-    expected.extend_from_slice(&[2, 1, 0, 1, 16, 0]);
-    expected.extend_from_slice(b"Peregrine Falcon");
+    expected.extend_from_slice(&[2, 1, 0, 1, 9, 0]);
+    expected.extend_from_slice(b"Paperwing");
     expected.extend_from_slice(&[3, 1, 0, 0x11, 60, 0, 0, 0]);
     expected.extend_from_slice(&[3, 1, 0, 0x20, 0x19, 1, 0, 0]);
     expected.extend_from_slice(&[3, 1, 0, 0xfb, 0, 0, 2, 0xff]);
@@ -178,6 +178,101 @@ async fn real_tcp_login_and_packed_reply_match_only_the_requested_file() {
     assert_eq!(found.client_id, 7);
     assert_eq!(found.server, address);
     assert!(rx.recv().await.is_none());
+}
+
+#[tokio::test]
+async fn one_login_streams_matching_batches_without_waiting_for_the_server_to_close() {
+    let (server, address) = listener().await;
+    let link = file(7_005_589_504);
+    let (tx, mut rx) = mpsc::channel(1);
+    let addresses = [address];
+    let lookup = discover(&link, IDENTITY, &addresses, tx);
+    let answer = async {
+        let mut socket = accept_login(&server).await;
+        wire::send(&mut socket, EDONKEY, ID_CHANGE, &[7, 0, 0, 0, 0, 1, 0, 0])
+            .await
+            .unwrap();
+        let packet = wire::recv(&mut socket).await.unwrap();
+        assert_eq!(packet.opcode, GET_SOURCES);
+        assert_eq!(&packet.body[16..20], &[0; 4]);
+        assert_eq!(&packet.body[20..], &link.size.to_le_bytes());
+        // A matching response can be entirely unusable (a server-local Low ID).
+        let mut first = HASH.to_vec();
+        first.extend_from_slice(&[1, 11, 22, 33, 0, 0x36, 0x12]);
+        wire::send(&mut socket, EDONKEY, FOUND_SOURCES, &first)
+            .await
+            .unwrap();
+        // Wait until the client has had an opportunity to process the first frame.
+        tokio::task::yield_now().await;
+        let mut other = vec![0xee; 16];
+        other.extend_from_slice(&[1, 11, 22, 33, 88, 0x36, 0x12]);
+        wire::send(&mut socket, EDONKEY, FOUND_SOURCES, &other)
+            .await
+            .unwrap();
+        let mut second = HASH.to_vec();
+        second.extend_from_slice(&[1, 11, 22, 33, 44, 0x36, 0x12]);
+        wire::send(&mut socket, PACKED, FOUND_SOURCES, &second)
+            .await
+            .unwrap();
+        // The server will only send another batch once this candidate is delivered.
+        assert_eq!(
+            rx.recv().await.expect("second batch not delivered").peer,
+            "11.22.33.44:4662".parse().unwrap()
+        );
+        let mut third = HASH.to_vec();
+        third.extend_from_slice(&[2, 11, 22, 33, 44, 0x36, 0x12, 11, 22, 33, 55, 0x36, 0x12]);
+        wire::send(&mut socket, EDONKEY, FOUND_SOURCES, &third)
+            .await
+            .unwrap();
+        assert_eq!(
+            rx.recv().await.expect("third batch not delivered").peer,
+            "11.22.33.55:4662".parse().unwrap()
+        );
+        // EOF after a valid result is not a failed lookup.
+        drop(socket);
+        assert!(rx.recv().await.is_none());
+    };
+    let (result, ()) = timeout(Duration::from_secs(3), async {
+        tokio::join!(lookup, answer)
+    })
+    .await
+    .unwrap();
+    result.unwrap();
+}
+
+#[tokio::test]
+async fn valid_empty_batches_are_retryable_but_invalid_responses_are_rejected() {
+    for valid in [true, false] {
+        let (server, addr) = listener().await;
+        let addresses = [addr];
+        let link = file(7_005_589_504);
+        let mut rejected = HashSet::new();
+        let (tx, mut rx) = mpsc::channel(1);
+        let lookup = search(&link, IDENTITY, &addresses, tx, &mut rejected);
+        let answer = async {
+            let mut socket = accept_login(&server).await;
+            wire::send(&mut socket, EDONKEY, ID_CHANGE, &[7, 0, 0, 0, 0, 1, 0, 0])
+                .await
+                .unwrap();
+            let packet = wire::recv(&mut socket).await.unwrap();
+            assert_eq!(packet.opcode, GET_SOURCES);
+            let mut reply = HASH.to_vec();
+            reply.push(if valid { 0 } else { 1 });
+            wire::send(&mut socket, EDONKEY, FOUND_SOURCES, &reply)
+                .await
+                .unwrap();
+        };
+        let (outcome, ()) = tokio::join!(lookup, answer);
+        let reason = outcome.unwrap_err();
+        assert_eq!(
+            network::retry_delay(&reason, 0, 1, 100).is_some(),
+            valid,
+            "{reason:#}"
+        );
+        assert!(network::retry_delay(&reason, 1, 1, 100).is_none());
+        assert_eq!(rejected.contains(&addr), !valid);
+        assert!(rx.recv().await.is_none());
+    }
 }
 
 // Simulate a server assigning a Low ID after the callback check. The
@@ -277,7 +372,8 @@ async fn refusal_or_missing_large_file_support_stops_before_lookup() {
             wire::send(&mut socket, 0xe3, opcode, body).await.unwrap();
             assert_eq!(socket.read(&mut [0; 1]).await.unwrap(), 0);
         };
-        let (outcome, ()) = tokio::join!(query(&link, IDENTITY, address), session);
+        let (tx, _rx) = mpsc::channel(1);
+        let (outcome, ()) = tokio::join!(query(&link, IDENTITY, address, &tx), session);
         assert!(outcome.is_err());
     }
 }

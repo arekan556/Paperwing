@@ -1,8 +1,10 @@
 //! Native Messaging is local and origin-bound. Only drafts can open the GUI.
 //! Automatic capture adds a receipt so the browser can wait for admission.
+mod progress;
 mod receipts;
 
 use anyhow::{Context, Result, ensure};
+pub(crate) use progress::Progress;
 pub use receipts::{claim_for, finish, pending};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -52,6 +54,9 @@ enum Operation {
     },
     Cancel {
         receipt: String,
+    },
+    Progress {
+        receipts: Vec<String>,
     },
 }
 
@@ -213,6 +218,7 @@ fn private_key_name(key: &str) -> bool {
         key.to_ascii_lowercase().as_str(),
         "authorization"
             | "password"
+            | "pwd"
             | "passwd"
             | "cookie"
             | "access_token"
@@ -408,7 +414,7 @@ fn enqueue(
             return Ok(json!({
                 "ok": true,
                 "version": env!("CARGO_PKG_VERSION"),
-                "features": ["draft", "capture"]
+                "features": ["draft", "capture", "progress"]
             }));
         }
         Request::Control(Operation::Capture {
@@ -426,6 +432,9 @@ fn enqueue(
         Request::Control(Operation::Cancel { receipt }) => {
             let status = receipts::status(profile, &receipt, true)?;
             return Ok(json!({"ok":true, "status":status}));
+        }
+        Request::Control(Operation::Progress { receipts }) => {
+            return progress::query(profile, &receipts);
         }
     };
     validate(&draft, capture)?;
@@ -620,7 +629,19 @@ pub fn take(profile: &Path) -> Result<Option<Incoming>> {
 }
 
 #[cfg(test)]
-pub(crate) use tests::submit as test_capture;
+pub(crate) use tests::{progress as test_progress, submit as test_capture};
+
+#[test]
+fn browser_drafts_reject_password_aliases_even_on_manual_send() {
+    for field in ["pwd", "PwD", "p%77d", "password", "passwd"] {
+        let url = format!("https://example.org/s/item?{field}=test");
+        assert!(!allowed_link(&url, false), "{field}");
+    }
+    assert!(allowed_link(
+        "https://example.org/file?view=download",
+        false
+    ));
+}
 
 #[test]
 fn tracker_links_match_the_browser_privacy_rules() {
@@ -660,6 +681,10 @@ mod tests {
 
     fn capture(url: &str) -> Value {
         json!({"op":"capture","version":"0.2.0","browser":"chrome","url":url})
+    }
+
+    pub(crate) fn progress(profile: &Path, receipts: &[&str]) -> Result<Value> {
+        control(profile, json!({"op":"progress", "receipts":receipts}))
     }
 
     pub(crate) fn submit(profile: &Path, url: &str) -> Result<String> {
@@ -836,7 +861,7 @@ mod tests {
         let reply = control(profile, ping)?;
         assert_eq!(
             reply,
-            json!({"ok":true,"version":env!("CARGO_PKG_VERSION"),"features":["draft","capture"]})
+            json!({"ok":true,"version":env!("CARGO_PKG_VERSION"),"features":["draft","capture","progress"]})
         );
         let edge = heartbeat(profile, "edge").expect("heartbeat");
         assert_eq!(edge.version, "0.2.0");
@@ -847,6 +872,113 @@ mod tests {
         assert!(fs::metadata(profile.join("bridge/edge.json"))?.len() < 256);
         assert!(!profile.join("profile.lock").exists());
         assert!(!profile.join("inbox").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn progress_is_a_bounded_one_shot_read_even_without_a_profile() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let profile = &root.path().join("missing");
+        let ids: Vec<_> = (0..12)
+            .map(|_| Uuid::new_v4().simple().to_string())
+            .collect();
+        let request = json!({"op":"progress", "receipts":ids});
+        let expected = json!({"ok":true, "items":[]});
+        assert_eq!(control(profile, request.clone())?, expected);
+        let never = || -> Result<()> { panic!("must not launch") };
+        assert!(
+            enqueue(
+                profile,
+                "chrome-extension://unknown/",
+                &packet(request.clone())[..],
+                never
+            )
+            .is_err()
+        );
+        for invalid in [
+            json!({"op":"progress", "receipts":ids, "gid":"http-local"}),
+            json!({"op":"progress", "receipts":[]}),
+            json!({"op":"progress", "receipts":vec![&ids[0];13]}),
+            json!({"op":"progress", "receipts":[ids[0], "../bridge"]}),
+            json!({"op":"progress", "receipts":["AAAAAAAAAAAA4AAA8AAAAAAAAAAAAAAA"]}),
+            json!({"op":"progress", "receipts":["00000000000000000000000000000000"]}),
+            json!({"op":"progress", "receipts":[null]}),
+        ] {
+            assert!(control(profile, invalid).is_err());
+        }
+        let input = [packet(request), frame(&["https://example.org/file"])].concat();
+        let mut output = Vec::new();
+        serve(profile, ORIGIN, &input[..], &mut output, never)?;
+        assert_eq!(output, packet(expected));
+        assert!(!profile.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn progress_rechecks_acceptance_and_freshness_without_waiting_on_locks() -> Result<()> {
+        use std::{sync::mpsc, thread, time::Duration};
+        let root = tempfile::tempdir()?;
+        let profile = root.path();
+        let url = "https://example.org/file";
+        let pending_id = submit(profile, url)?;
+        let claimed = submit(profile, url)?;
+        claim_for(profile, &claimed, url)?;
+        let cancelled = submit(profile, url)?;
+        finish(profile, &cancelled, false)?;
+        let accepted = submit(profile, url)?;
+        claim_for(profile, &accepted, url)?;
+        finish(profile, &accepted, true)?;
+        let ids = [&pending_id[..], &claimed, &cancelled, &accepted];
+        let dir = profile.join("bridge");
+        let snapshot = dir.join("progress.json");
+        let items: Vec<_> = ids
+            .iter()
+            .map(|id| json!({"receipt":id, "state":"running", "done":4, "total":7}))
+            .collect();
+        let now = now_ms()?;
+        let write = |updated: u64| -> Result<()> {
+            fs::write(
+                &snapshot,
+                serde_json::to_vec(&json!({"updated":updated, "items":items}))?,
+            )?;
+            Ok(())
+        };
+        write(now)?;
+        let answer = thread::scope(|scope| -> Result<Value> {
+            let owner = lock_file(&profile.join("profile.lock"))?;
+            owner.try_lock()?;
+            let guard = lock_file(&dir.join("receipts.lock"))?;
+            guard.try_lock()?;
+            let (send, receive) = mpsc::channel();
+            scope.spawn(move || {
+                let _ = send.send(progress(profile, &ids));
+            });
+            receive.recv_timeout(Duration::from_secs(2))?
+        })?;
+        assert_eq!(
+            answer,
+            json!({"ok":true, "items":[
+                {"receipt":accepted, "state":"running", "done":4, "total":7}
+            ]})
+        );
+        assert!(pending(profile, &pending_id));
+        let empty = json!({"ok":true, "items":[]});
+        let record = dir.join(format!("receipt-{accepted}.json"));
+        fs::write(
+            &record,
+            serde_json::to_vec(&json!({"state":"accepted","changed":now-600_000}))?,
+        )?;
+        for stale in [now - 60_000, now + 60_000] {
+            write(stale)?;
+            assert_eq!(progress(profile, &ids)?, empty);
+        }
+        write(now)?;
+        for changed in [now - 3_600_000, now + 60_000] {
+            let data = serde_json::to_vec(&json!({"state":"accepted","changed":changed}))?;
+            fs::write(&record, &data)?;
+            assert_eq!(progress(profile, &ids)?, empty);
+            assert_eq!(fs::read(&record)?, data);
+        }
         Ok(())
     }
 

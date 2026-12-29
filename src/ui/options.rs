@@ -9,6 +9,10 @@ use forms::{form_input, number_field};
 
 type Field = Entity<InputState>;
 
+const RAIL_WIDTH: f32 = 177.;
+const HEADER_HEIGHT: f32 = 92.;
+pub(super) const GUTTER: f32 = 24.;
+
 #[derive(Default, Clone, Copy, Eq, PartialEq)]
 pub(super) enum Page {
     #[default]
@@ -40,7 +44,7 @@ const SECTIONS: [(Page, &str, &str, &str); 9] = [
         Page::Network,
         "link",
         "网络与协议",
-        "调整将在新建或恢复下载时生效。代理仅用于 HTTP 和 HLS。",
+        "新建或恢复下载时生效。代理仅用于 HTTP、HLS 和 DASH。",
     ),
     (
         Page::Sites,
@@ -70,7 +74,7 @@ const SECTIONS: [(Page, &str, &str, &str); 9] = [
         Page::Appearance,
         "material",
         "外观与声音",
-        "预览窗口材质，管理完成和失败时的提示音。",
+        "调整窗口材质、界面动效和下载提示音。",
     ),
     (
         Page::Updates,
@@ -165,7 +169,7 @@ impl Editor {
         n.retries = int(&self.retries, "HTTP 重试")?;
         n.retry_delay_ms = int(&self.delay, "重试间隔")?.into();
         n.magnet_timeout_s = int(&self.magnet, "磁力解析超时")?.into();
-        n.hls_parallel = int(&self.hls, "HLS 并发")? as usize;
+        n.hls_parallel = int(&self.hls, "HLS / DASH 并发")? as usize;
         n.hls_retries = int(&self.hls_retry, "分片重试")?;
         e.schedule.start_minute = parse_time(&value(&self.start))?;
         e.schedule.end_minute = parse_time(&value(&self.end))?;
@@ -248,10 +252,20 @@ fn option_label(title: &'static str, subtitle: &'static str) -> Div {
 }
 
 fn inner() -> Div {
-    col().px(px(24.)).gap(px(14.)).pt(px(1.))
+    col().px(px(GUTTER)).gap(px(14.)).pt(px(1.))
 }
 
 impl Desktop {
+    pub(super) fn settings_group(&self, radius: f32) -> Div {
+        let clarity = f32::from(self.transparency()) / 100.;
+        group()
+            .relative()
+            .rounded(px(radius))
+            .border_color(rgba(0xffffffcd))
+            .bg(glass::tint(145., 0xffffffbc, 0xe7f4ffa3).opacity(1. - 0.55 * clarity))
+            .child(glass::crystal(radius, clarity))
+    }
+
     pub(super) fn prepare_options(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let extra = self.store.settings().extra.clone();
         let net = &extra.network;
@@ -310,17 +324,35 @@ impl Desktop {
 
     fn option_rail(&self, editor: &Editor, position: f32, cx: &Context<Self>) -> Div {
         let active = editor.page;
+        let clarity = f32::from(self.transparency()) / 100.;
         let mut rail = col().relative().gap(px(4.)).child(
             canvas(
                 |_, _, _| (),
                 move |mut b, _, window, _| {
                     b.origin.y += px(position * 38.);
-                    window.paint_shadows(b, px(11.).into(), &[elevation(0x2d598021, 2., 9., -2.)]);
+                    window.paint_shadows(
+                        b,
+                        px(11.).into(),
+                        &[
+                            elevation(0x215ea333, 2. + 2. * clarity, 9. + clarity, -2.),
+                            elevation(0x386fc129, 1., 2., -0.5),
+                        ],
+                    );
                     window.paint_quad(
-                        fill(b, glass::tint(155., 0xffffffff, 0xe2f0ffd9))
-                            .corner_radii(px(11.))
-                            .border_color(rgba(0xffffffeb))
-                            .border_widths(px(1.)),
+                        fill(
+                            b,
+                            glass::tint(155., 0xffffffff, 0xe2f0ffd9).opacity(1. - clarity * 0.4),
+                        )
+                        .corner_radii(px(11.))
+                        .border_color(rgba(0xfffffff5))
+                        .border_widths(px(1.)),
+                    );
+                    window.paint_quad(
+                        fill(
+                            b.inset(px(1.)),
+                            glass::tint(170., 0xffffff97, 0xb0d3ff1b).opacity(clarity),
+                        )
+                        .corner_radii(px(10.)),
                     );
                 },
             )
@@ -354,7 +386,7 @@ impl Desktop {
             );
         }
         col()
-            .w(px(177.))
+            .w(px(RAIL_WIDTH))
             .h_full()
             .px(px(13.))
             .flex_shrink_0()
@@ -370,21 +402,16 @@ impl Desktop {
             .child(rail)
             .child(div().flex_1())
             .child(
-                row()
-                    .px(px(12.))
-                    .pb(px(21.))
-                    .gap(px(7.))
-                    .child(artwork("app.png").size(px(24.)))
-                    .child(
-                        div()
-                            .font_family("Segoe UI")
-                            .text_size(px(12.))
-                            .text_color(rgb(GRAY))
-                            .child(format!(
-                                "v{}",
-                                crate::display_version(env!("CARGO_PKG_VERSION"))
-                            )),
-                    ),
+                row().px(px(12.)).pb(px(21.)).gap(px(7.)).child(
+                    div()
+                        .font_family("Segoe UI")
+                        .text_size(px(12.))
+                        .text_color(rgb(GRAY))
+                        .child(format!(
+                            "v{}",
+                            crate::display_version(env!("CARGO_PKG_VERSION"))
+                        )),
+                ),
             )
     }
 
@@ -437,12 +464,53 @@ impl Desktop {
             .flex_1()
             .into_any_element()
         };
-        floating_panel(748.)
+        let clarity = f32::from(self.transparency()) / 100.;
+        let opacity = self.settings_opacity();
+        // The face follows the material slider, independently of navigation.
+        // Only the sheet and its adornments fade. The track is its sibling.
+        let face = div()
+            .absolute()
+            .inset_0()
+            .rounded(px(19.))
+            .border_1()
+            .border_color(rgba(0xffffffef))
+            .bg(linear_gradient(
+                138.,
+                linear_color_stop(
+                    Rgba {
+                        a: 0.98 - clarity * 0.18,
+                        ..rgb(0xeff8ff)
+                    },
+                    0.,
+                ),
+                linear_color_stop(
+                    Rgba {
+                        a: 0.94 - clarity * 0.20,
+                        ..rgb(0xcfe6ff)
+                    },
+                    1.,
+                ),
+            ))
+            .shadow(vec![
+                elevation(0x07265e40, 17., 48., -10.),
+                elevation(0x05266b16, 4., 12., 0.),
+            ])
+            .child(glass::crystal(19., clarity))
+            .opacity(opacity)
+            .when(opacity == 0., |d| d.invisible());
+        col()
+            .relative()
+            .w(px(748.))
             .h(px(500.))
+            .text_color(rgb(INK))
+            .text_size(px(14.))
+            .child(face)
             .child(
                 row()
-                    .w_full()
-                    .h_full()
+                    .size_full()
+                    .p(px(1.))
+                    .opacity(opacity)
+                    .when(opacity == 0., |d| d.invisible())
                     .child(self.option_rail(editor, frame.settings, cx))
                     .child(div().w(px(1.)).h(px(448.)).bg(rgba(0x608ec632)))
                     .child(
@@ -452,9 +520,9 @@ impl Desktop {
                             .h_full()
                             .child(
                                 row()
-                                    .h(px(92.))
+                                    .h(px(HEADER_HEIGHT))
                                     .flex_shrink_0()
-                                    .px(px(24.))
+                                    .px(px(GUTTER))
                                     .gap(px(6.))
                                     .child(
                                         col()
@@ -485,7 +553,7 @@ impl Desktop {
                                     ),
                             )
                             .child(div().flex_1().min_h_0().child(body))
-                            .child(div().mx(px(24.)).h(px(1.)).bg(rgba(0x7497c632)))
+                            .child(div().mx(px(GUTTER)).h(px(1.)).bg(rgba(0x7497c632)))
                             .child(
                                 panels::footer()
                                     .flex_shrink_0()
@@ -514,6 +582,25 @@ impl Desktop {
                             ),
                     ),
             )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .when(self.tuning(), |d| d.occlude()),
+            )
+            .when(editor.page == Page::Appearance, |panel| {
+                // Match the first card's inner track. The sidebar, divider,
+                // header and body gutters stay in place throughout a drag.
+                panel.child(
+                    div()
+                        .absolute()
+                        .left(px(1. + RAIL_WIDTH + 1. + GUTTER))
+                        .right(px(1. + GUTTER))
+                        .top(px(1. + HEADER_HEIGHT + appearance::STRIP_TOP))
+                        .h(px(66.))
+                        .child(self.material_slider(cx)),
+                )
+            })
             .into_any_element()
     }
 
@@ -550,7 +637,7 @@ impl Desktop {
     fn file_options(&self, e: &Editor, cx: &Context<Self>) -> Div {
         inner()
             .child(
-                group()
+                self.settings_group(15.)
                     .child(self.option_toggle(
                         "记住上次保存目录",
                         "新建任务时优先使用上次成功添加的目录。",
@@ -584,45 +671,54 @@ impl Desktop {
     }
 
     fn network_options(&self, e: &Editor, cx: &Context<Self>) -> Div {
-        let pair = || row().gap(px(14.));
+        let fields = || row().gap(px(12.));
         inner()
-            .gap(px(12.))
+            .gap(px(8.))
             .child(
                 col()
                     .gap(px(6.))
-                    .child(div().text_size(px(13.)).child("HTTP / HLS 代理"))
+                    .child(div().text_size(px(13.)).child("HTTP / HLS / DASH 代理"))
                     .child(form_input(&e.proxy)),
             )
             .child(
-                pair()
+                fields()
                     .child(number_field("连接超时", "秒", &e.connect))
                     .child(number_field("读取超时", "秒", &e.idle))
-                    .child(number_field("磁力解析超时", "秒", &e.magnet)),
-            )
-            .child(
-                pair()
                     .child(number_field("HTTP 重试", "次", &e.retries))
                     .child(number_field("首次重试间隔", "毫秒", &e.delay)),
             )
             .child(
-                pair()
-                    .child(number_field("HLS 分片并发", "1–8", &e.hls))
+                fields()
+                    .child(number_field("磁力解析超时", "秒", &e.magnet))
+                    .child(number_field("HLS / DASH 分片并发", "1–8", &e.hls))
                     .child(number_field("单个分片重试", "次", &e.hls_retry)),
             )
-            .child(group().child(self.option_toggle(
-                "为公开 BT 任务补充 Tracker",
-                "可帮助查找节点。Tracker 会收到你的 IP 和种子哈希。",
-                55.,
-                e.draft.network.public_trackers,
-                |e| &mut e.network.public_trackers,
-                cx,
-            )))
+            .child(
+                self.settings_group(10.)
+                    .child(self.option_toggle(
+                        "为公开 BT 任务补充 Tracker",
+                        "可帮助查找节点。Tracker 会收到你的 IP 和种子哈希。",
+                        52.,
+                        e.draft.network.public_trackers,
+                        |e| &mut e.network.public_trackers,
+                        cx,
+                    ))
+                    .child(separator())
+                    .child(self.option_toggle(
+                        "为电驴任务启用 Kad 找源",
+                        "使用本机数据目录的 nodes.dat 引导。对等节点可见你的 IP 和文件哈希。",
+                        52.,
+                        e.draft.network.ed2k_kad,
+                        |e| &mut e.network.ed2k_kad,
+                        cx,
+                    )),
+            )
     }
 
     fn schedule_options(&self, e: &Editor, cx: &Context<Self>) -> Div {
         inner()
             .gap(px(18.))
-            .child(group().child(self.option_toggle(
+            .child(self.settings_group(15.).child(self.option_toggle(
                 "启用分时限速",
                 "支持跨午夜时段，结束后恢复「下载设置」中的速度。",
                 74.,
@@ -666,7 +762,7 @@ impl Desktop {
             .when(e.startup.is_err(), |d| d.child(muted("不可用")));
         inner()
             .child(
-                group()
+                self.settings_group(15.)
                     .child(startup)
                     .when(cfg!(windows), |d| {
                         d.child(separator()).child(self.option_toggle(
@@ -689,7 +785,7 @@ impl Desktop {
                     )),
             )
             .child(
-                group()
+                self.settings_group(15.)
                     .child(self.option_toggle(
                         "下载完成通知",
                         "在 Windows 通知区显示完成数量。",
@@ -712,7 +808,7 @@ impl Desktop {
     }
 
     fn browser_options(&self, e: &Editor, cx: &Context<Self>) -> Div {
-        let mut list = group();
+        let mut list = self.settings_group(15.);
         for state in &e.browsers {
             let browser = state.browser;
             let (name, uri) = match browser {

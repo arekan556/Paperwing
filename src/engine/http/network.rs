@@ -1,7 +1,7 @@
-//! HTTP and HLS share a proxy configuration and the same definition of
+//! HTTP, HLS and DASH share a proxy configuration and the same definition of
 //! temporary failures. Never retry application errors or invalid payloads.
 use super::{Network, transfer};
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow};
 use reqwest::{Client, Proxy, Response, Url, header::RETRY_AFTER};
 use std::{
     error::Error,
@@ -78,12 +78,48 @@ pub(super) fn for_source<'a>(source: &str, remote: &'a Client, local: &'a Client
 struct Temporary {
     message: String,
     retry_after: Duration,
+    reason: Reason,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Reason {
+    Interrupted,
+    Timeout,
+    Busy(u16),
+}
+
+pub(super) fn timed_out(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<Temporary>()
+        .is_some_and(|t| matches!(t.reason, Reason::Timeout))
+}
+
+pub(super) fn transient(error: &anyhow::Error) -> bool {
+    error.is::<Temporary>()
+}
+
+pub(super) fn congestion(error: &anyhow::Error) -> Option<(u16, Duration)> {
+    let transient = error.downcast_ref::<Temporary>()?;
+    match transient.reason {
+        Reason::Busy(status) => Some((status, transient.retry_after)),
+        _ => None,
+    }
 }
 
 pub(super) fn interrupted(message: impl Into<String>) -> anyhow::Error {
     Temporary {
         message: message.into(),
         retry_after: Duration::ZERO,
+        reason: Reason::Interrupted,
+    }
+    .into()
+}
+
+pub(super) fn timeout(message: impl Into<String>) -> anyhow::Error {
+    Temporary {
+        message: message.into(),
+        retry_after: Duration::ZERO,
+        reason: Reason::Timeout,
     }
     .into()
 }
@@ -98,7 +134,7 @@ pub(super) fn request_error(error: reqwest::Error) -> anyhow::Error {
         return anyhow!("无法发送 HTTP 请求");
     }
     if error.is_timeout() {
-        return interrupted("连接或读取数据超时");
+        return timeout("连接或读取数据超时");
     }
     let mut source = error.source();
     while let Some(reason) = source {
@@ -122,7 +158,7 @@ pub(super) fn request_error(error: reqwest::Error) -> anyhow::Error {
     anyhow!("无法读取服务器响应")
 }
 
-const MAX_DELAY: Duration = Duration::from_secs(60);
+pub(super) const MAX_DELAY: Duration = Duration::from_secs(60);
 
 fn retry_after(value: &str, now: SystemTime) -> Option<Duration> {
     value
@@ -154,15 +190,21 @@ pub(super) fn check_transient(response: &Response) -> Result<()> {
         .unwrap_or_default();
     // A long server embargo should not silently occupy a download slot or be
     // overridden by a shorter local retry timer.
-    if retry_after > MAX_DELAY {
-        bail!(
+    let message = if retry_after > MAX_DELAY {
+        format!(
             "HTTP {status}，服务器要求等待 {} 秒后重试",
             retry_after.as_secs()
-        );
-    }
+        )
+    } else {
+        format!("HTTP {status}")
+    };
     Err(Temporary {
-        message: format!("HTTP {status}"),
+        message,
         retry_after,
+        reason: match status.as_u16() {
+            code @ (429 | 503) => Reason::Busy(code),
+            _ => Reason::Interrupted,
+        },
     }
     .into())
 }
@@ -177,6 +219,9 @@ pub(super) fn retry_delay(
         return None;
     }
     let temporary = error.downcast_ref::<Temporary>()?;
+    if temporary.retry_after > MAX_DELAY {
+        return None;
+    }
     let factor = 1_u32 << pass.min(31);
     let local = Duration::from_millis(base_ms)
         .saturating_mul(factor)
@@ -212,6 +257,7 @@ mod tests {
         let busy = Temporary {
             message: "HTTP 429".into(),
             retry_after: Duration::from_secs(8),
+            reason: Reason::Busy(429),
         }
         .into();
         assert_eq!(retry_delay(&busy, 0, 2, 300), wait);

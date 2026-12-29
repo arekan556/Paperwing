@@ -38,7 +38,7 @@ from desktop_smoke import ARTIFACTS, Client, U, enum_func, wait_for
 from native_pickers import MANIFEST_TITLE, belongs_to, picker, picker_handle
 from settings_pages import switch
 
-APP = "Peregrine Falcon.exe"
+APP = "Paperwing.exe"
 K = c.WinDLL("kernel32", use_last_error=True)
 K.OpenProcess.argtypes = (w.DWORD, w.BOOL, w.DWORD)
 K.OpenProcess.restype = w.HANDLE
@@ -117,7 +117,7 @@ def find_child(exe: Path):
     @enum_func
     def visit(hwnd, _):
         name = c.create_unicode_buffer(256)
-        if U.IsWindowVisible(hwnd) and U.GetWindowTextW(hwnd, name, len(name)) and name.value == "Peregrine Falcon":
+        if U.IsWindowVisible(hwnd) and U.GetWindowTextW(hwnd, name, len(name)) and name.value == "Paperwing":
             pid = w.DWORD()
             U.GetWindowThreadProcessId(hwnd, c.byref(pid))
             handle = K.OpenProcess(0x1000 | 0x100000, False, pid.value)
@@ -303,7 +303,7 @@ def exercise(app, feed, meta, case, bundle):
                 for entry in expected.namelist():
                     if entry.endswith("/"):
                         continue
-                    rel = entry.removeprefix("PeregrineFalcon/")
+                    rel = entry.removeprefix("Paperwing/")
                     assert (app.exe.parent / rel).read_bytes() == expected.read(entry), rel
             assert (app.exe.parent / "user-kept.txt").read_bytes() == b"leave this alone"
             assert sha256(app.exe.read_bytes()).hexdigest() != old_hash

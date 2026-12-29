@@ -86,13 +86,13 @@ def verify(app, origin):
     gear()
     switch(app, "network")
     edit(-25, -110, 0, "direct")
-    edit(-100, -35, 2, "9")
-    edit(85, -35, 2, "25")
-    edit(270, -35, 3, "90")
-    edit(-52, 40, 1, "1")
-    edit(224, 40, 3, "800")
-    edit(-52, 112, 1, "6")
-    edit(224, 112, 1, "4")
+    edit(-110, -40, 2, "9")
+    edit(23, -40, 2, "25")
+    edit(156, -40, 1, "1")
+    edit(289, -40, 3, "800")
+    edit(-88, 31, 3, "90")
+    edit(90, 31, 1, "6")
+    edit(267, 31, 1, "4")
     app.snap("prefs-network")
     switch(app, "files")
     for dy in [-117, -40, 37]:
@@ -134,7 +134,7 @@ def verify(app, origin):
     assert extra["network"] == {
         "proxy": "direct", "connect_timeout_s": 9, "idle_timeout_s": 25, "retries": 1,
         "retry_delay_ms": 800, "hls_parallel": 6, "hls_retries": 4, "magnet_timeout_s": 90,
-        "public_trackers": True
+        "public_trackers": True, "ed2k_kad": False
     }, extra
     assert extra["files"] == {"remember": True, "categorize": True, "reject_duplicate": True}, extra
     assert extra["schedule"] == {

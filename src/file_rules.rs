@@ -1,7 +1,7 @@
 //! Optional, batch-atomic admission rules for newly submitted downloads.
 //! The engine still owns collision numbering and final no-clobber publication.
 use crate::{
-    engine::http::{files::planned_name, is_hls, output_name},
+    engine::http::{files::planned_name, is_dash, is_media, output_name},
     model::{
         Settings, Status, Submission, Task, has_ed2k_scheme, validate_directory, validate_filename,
     },
@@ -116,14 +116,19 @@ pub fn remember(profile: &Path, directory: &Path) -> Result<()> {
     Ok(())
 }
 
-/// HLS decides TS vs fragmented MP4 only once its playlist resolves. Check
-/// both possible outputs but never treat the playlist itself as a saved file.
+/// DASH always outputs MP4. HLS decides TS vs fragmented MP4 only once
+/// its playlist resolves. The manifest itself is never the default output.
 fn names(item: &Submission) -> Result<Vec<String>> {
     if let Some(name) = &item.filename {
         validate_filename(name)?;
-    } else if is_hls(&item.source) {
-        let mut names = Vec::with_capacity(2);
-        for mp4 in [false, true] {
+    } else if is_media(&item.source) {
+        let formats: &[bool] = if is_dash(&item.source) {
+            &[true]
+        } else {
+            &[false, true]
+        };
+        let mut names = Vec::with_capacity(formats.len());
+        for &mp4 in formats {
             let header = output_name(&item.source, mp4)?;
             if let Some(name) = planned_name(item, Some(&header))
                 && !names.contains(&name)
@@ -136,7 +141,7 @@ fn names(item: &Submission) -> Result<Vec<String>> {
     Ok(planned_name(item, None).into_iter().collect())
 }
 
-fn key(path: &Path) -> PathBuf {
+pub(crate) fn key(path: &Path) -> PathBuf {
     #[cfg(windows)]
     {
         // Existing directories and explorer selections can use the verbatim
@@ -160,13 +165,13 @@ fn reservations(existing: &[Task]) -> HashSet<PathBuf> {
         )
     }) {
         occupied.insert(key(&task.path));
-        // Paused and waiting HLS jobs still display a placeholder ending in
-        // .m3u8. Reserve their eventual outputs, too, until the first probe.
+        // Before the first probe a queued job still displays its manifest
+        // name. Reserve its possible media outputs until the name resolves.
         if task
             .path
             .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("m3u8"))
-            && is_hls(&task.source)
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("m3u8") || ext.eq_ignore_ascii_case("mpd"))
+            && is_media(&task.source)
             && let Some(parent) = task.path.parent()
         {
             let request = Submission {
@@ -187,13 +192,13 @@ fn reservations(existing: &[Task]) -> HashSet<PathBuf> {
 fn check_available(directory: &Path, name: &str, occupied: &mut HashSet<PathBuf>) -> Result<()> {
     let path = directory.join(name);
     match fs::symlink_metadata(&path) {
-        Ok(_) => anyhow::bail!("“{name}”已存在，请修改文件名或保存目录"),
+        Ok(_) => anyhow::bail!("同名文件已存在，请修改文件名或保存目录\n“{name}”"),
         Err(err) if err.kind() == ErrorKind::NotFound => {}
         Err(err) => return Err(err).context("无法检查保存目录中的同名文件"),
     }
     ensure!(
         occupied.insert(key(&path)),
-        "“{name}”已被其他任务占用，请修改文件名或保存目录"
+        "同名文件已被其他任务占用，请修改文件名或保存目录\n“{name}”"
     );
     Ok(())
 }
@@ -406,6 +411,53 @@ mod tests {
     }
 
     #[test]
+    fn long_similarly_named_volumes_pass_preflight_and_actual_conflicts_lead_with_the_reason()
+    -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path();
+        let mut settings = Settings::default();
+        settings.extra.files.reject_duplicate = true;
+        let mut batch = [1, 2].map(|n| {
+            item(
+                dir,
+                &format!("https://a.test/{}-part{n:02}.rar", "旅行".repeat(45)),
+            )
+        });
+        let expected = batch.clone();
+        apply(&mut batch, &settings, &[])?;
+        assert_eq!(batch, expected);
+        let leaf = names(&batch[1])?.remove(0);
+        let path = dir.join(&leaf);
+        let queued = Task {
+            path: path.clone(),
+            status: Status::Paused,
+            ..Task::default()
+        };
+        let occupied = apply(&mut batch, &settings, &[queued])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            occupied
+                .chars()
+                .take(28)
+                .collect::<String>()
+                .contains("占用")
+        );
+        fs::write(&path, b"keep")?;
+        let present = apply(&mut batch, &settings, &[]).unwrap_err().to_string();
+        assert!(
+            present
+                .chars()
+                .take(28)
+                .collect::<String>()
+                .contains("已存在")
+        );
+        assert!(present.contains(&leaf) && occupied.contains(&leaf));
+        assert_eq!(fs::read(path)?, b"keep");
+        Ok(())
+    }
+
+    #[test]
     fn collisions_abort_the_entire_batch_and_preserve_existing_files() -> Result<()> {
         let root = tempfile::tempdir()?;
         let mut settings = Settings::default();
@@ -465,6 +517,45 @@ mod tests {
             apply(&mut batch, &settings, &[])?;
             batch[0].filename = None;
             fs::remove_file(path)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn dash_checks_only_mp4_unless_the_user_names_the_output() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut settings = Settings::default();
+        settings.extra.files.reject_duplicate = true;
+        let source = format!(
+            "https://a.test/movie%201.mpd?v=2#pf-v1=0-{}",
+            "ab".repeat(32)
+        );
+        let mut batch = [item(root.path(), &source)];
+        fs::write(root.path().join("movie 1.ts"), b"old ts")?;
+        fs::write(root.path().join("movie 1.mpd"), b"manifest")?;
+        apply(&mut batch, &settings, &[])?;
+        fs::write(root.path().join("movie 1.mp4"), b"old video")?;
+        assert!(apply(&mut batch, &settings, &[]).is_err());
+        batch[0].filename = Some("other.mp4".into());
+        apply(&mut batch, &settings, &[])
+    }
+
+    #[test]
+    fn queued_dash_reserves_mp4_without_blocking_ts() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut settings = Settings::default();
+        settings.extra.files.reject_duplicate = true;
+        let mut mp4 = [item(root.path(), "https://b.test/clip.mp4")];
+        let mut ts = [item(root.path(), "https://b.test/clip.ts")];
+        for status in [Status::Waiting, Status::Paused] {
+            let queued = [Task {
+                source: format!("https://a.test/clip.MPD?v=2#pf-v1=1-{}", "ab".repeat(32)),
+                status,
+                path: root.path().join("clip.MPD"),
+                ..Task::default()
+            }];
+            assert!(apply(&mut mp4, &settings, &queued).is_err());
+            apply(&mut ts, &settings, &queued)?;
         }
         Ok(())
     }

@@ -226,6 +226,13 @@ fn check_public(key: &Ed25519KeyPair, path: &Path) -> Result<()> {
 // Packaging sanity checks for stale builds. Trust comes from the signed
 // manifest, not the mere occurrence of these byte strings in an executable.
 fn check_embedded(app: &[u8], public: &[u8], feed: Option<&str>, full: Option<&str>) -> Result<()> {
+    // The previous executable also embeds the publisher's public key. A copy
+    // renamed on disk still lacks the Paperwing updater's managed filename.
+    ensure!(
+        app.windows(image::APP.len())
+            .any(|part| part == image::APP.as_bytes()),
+        "请使用 Paperwing 桌面程序重新打包"
+    );
     ensure!(
         public.len() == 32 && app.windows(public.len()).any(|part| part == public),
         "目标程序没有内置当前公钥，请重新构建"
@@ -444,7 +451,9 @@ mod tests {
         check_public(&key, &path).unwrap();
         assert!(check_public(&ephemeral(), &path).is_err());
         let url = "https://example.invalid/manifest.json";
-        let app = [b"app".as_slice(), public, url.as_bytes()].concat();
+        let previous = [b"Peregrine Falcon.exe".as_slice(), public, url.as_bytes()].concat();
+        assert!(check_embedded(&previous, public, Some(url), None).is_err());
+        let app = [image::APP.as_bytes(), public, url.as_bytes()].concat();
         check_embedded(&app, public, Some(url), None).unwrap();
         assert!(check_embedded(&app, ephemeral().public_key().as_ref(), None, None).is_err());
         assert!(
@@ -552,6 +561,7 @@ mod tests {
         let manifest_file = opts.output.join("manifest.json");
         let original = fs::read(&manifest_file).unwrap();
         let release = manifest::verify(&original, key.public_key().as_ref()).unwrap();
+        assert_eq!(release.application, "paperwing");
         assert_eq!(release.version, opts.version);
         assert_eq!(release.expires_at - release.issued_at, 12 * 86_400);
         assert_eq!(release.image_sha256, hash(&target));

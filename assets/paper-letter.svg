@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="104" height="104" viewBox="0 0 104 104">
+  <defs>
+    <linearGradient id="pfa-sheet" gradientUnits="userSpaceOnUse" x1="43" y1="7" x2="53" y2="68">
+      <stop stop-color="#c8eaff"/>
+      <stop offset=".35" stop-color="#9fd4ff"/>
+      <stop offset=".73" stop-color="#63aaff"/>
+      <stop offset="1" stop-color="#2275ff"/>
+    </linearGradient>
+    <linearGradient id="pfa-dogear" x1="0" y1=".85" x2=".86" y2=".2">
+      <stop stop-color="#087fff"/>
+      <stop offset=".51" stop-color="#034afa"/>
+      <stop offset="1" stop-color="#1127ba"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#pfa-sheet)" d="M10.2 13.8 68.8 1.8l18.3 17 3.5 38.7-44.8 25.2-31.1-20.8Z"/>
+  <path fill="#efffff" fill-opacity=".12" d="M10.2 13.8 68.8 1.8l.5 6.5-56.7 27.2Z"/>
+  <path fill="#225ddd" opacity=".38" d="m68.8 1.8 18.3 17 .2 2-17.6 2Z"/>
+  <path fill="url(#pfa-dogear)" d="m68.8 1.8 18.3 17L70.5 21Z"/>
+  <path fill="none" stroke="#f6ffff" stroke-width="1.45" stroke-linejoin="round" d="m14.3 57.7-4.1-43.9 58.6-12 18.3 17 2.7 29.8M68.8 1.8 70.5 21l16.6-2.2"/>
+  <path fill="none" stroke="#fff" stroke-width="3.4" d="m26.1 33 44.4-7.4M26.5 43.5l31.2-5.7"/>
+</svg>

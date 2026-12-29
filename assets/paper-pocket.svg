@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="104" height="104" viewBox="0 0 104 104">
+  <defs>
+    <linearGradient id="pfa-leftfold" x1=".27" y1="0" x2=".56" y2=".97">
+      <stop stop-color="#c3eaff"/>
+      <stop offset=".32" stop-color="#8fcaff"/>
+      <stop offset=".83" stop-color="#50a4ff"/>
+      <stop offset="1" stop-color="#268aff"/>
+    </linearGradient>
+    <linearGradient id="pfa-rightfold" x1=".2" y1="0" x2=".72" y2="1">
+      <stop stop-color="#65aeff"/>
+      <stop offset=".43" stop-color="#398cff"/>
+      <stop offset=".84" stop-color="#1663fa"/>
+      <stop offset="1" stop-color="#0435cd"/>
+    </linearGradient>
+    <linearGradient id="pfa-frontfold" gradientUnits="userSpaceOnUse" x1="40" y1="66" x2="54" y2="101">
+      <stop stop-color="#87c7ff"/>
+      <stop offset=".49" stop-color="#519fff"/>
+      <stop offset=".83" stop-color="#307ffe"/>
+      <stop offset="1" stop-color="#0861f4"/>
+    </linearGradient>
+    <linearGradient id="pfa-lip" x1=".2" y1="0" x2=".66" y2="1">
+      <stop stop-color="#e1f7ff"/>
+      <stop offset=".5" stop-color="#78cbff"/>
+      <stop offset="1" stop-color="#155bea"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#pfa-frontfold)" d="m1.1 57.8 31.6-3 10.7 12.7 25-2.9L77.7 50l25.1-3.5-2 40.9-3.5 4.1-91.7 10.9-3.2-4Z"/>
+  <path fill="url(#pfa-leftfold)" d="m1.1 57.8 31.6-3 10.7 12.7-37.8 34.9-3.2-4Z"/>
+  <path fill="url(#pfa-lip)" d="m1.1 57.8 4.5 44.6-3.2-4Z"/>
+  <path fill="url(#pfa-rightfold)" d="M68.4 64.6 77.7 50l25.1-3.5-2 40.9-3.5 4.1Z"/>
+  <path fill="#1a55eb" opacity=".65" d="m102.8 46.5-2 40.9-3.5 4.1Z"/>
+  <path fill="#0055e4" opacity=".46" d="m5.6 102.4 91.7-10.9-3.7-2.8Z"/>
+  <g fill="none" stroke-linejoin="round">
+    <path stroke="#c1ecff" stroke-opacity=".68" stroke-width=".85" d="M5.6 102.4 43.4 67.5"/>
+    <path stroke="#095adf" stroke-opacity=".7" stroke-width="1.05" d="m68.4 64.6 28.9 26.9"/>
+    <path stroke="#fff" stroke-width="1.65" d="m1.1 57.8 31.6-3 10.7 12.7 25-2.9L77.7 50l25.1-3.5"/>
+    <path stroke="#e9feff" stroke-opacity=".7" stroke-width=".95" d="m2.4 98.4-1.3-40.6m101.7-11.3-2 40.9"/>
+  </g>
+</svg>

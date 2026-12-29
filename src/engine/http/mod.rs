@@ -4,6 +4,8 @@ mod ed2k;
 pub(crate) mod files;
 pub(crate) mod inspect;
 mod limiter;
+mod limits;
+pub(crate) use limits::{HTTP_LIMITS, can_set_http_limit};
 mod media;
 mod network;
 mod session;
@@ -12,14 +14,14 @@ mod sites;
 mod source_tests;
 mod transfer;
 
-pub(crate) use media::{matches as is_hls, output_name};
+pub(crate) use media::{is_dash, matches as is_media, output_name};
 
 use super::{
     Command, Event, Protocol,
     capacity::{Capacity, Launch, Slot},
     disk,
 };
-use crate::model::{PeerPhase, Settings, Status, Submission};
+use crate::model::{HttpDiagnostics, PeerPhase, Settings, Status, Submission, TransferDiagnostics};
 use crate::preferences::Network;
 use anyhow::{Context, Result, ensure};
 use limiter::Limiter;
@@ -62,11 +64,17 @@ impl Job {
 
 #[derive(Default)]
 struct Progress {
+    // Includes a user-selected filename even when the URL is an opaque ticket.
+    expected_binary: bool,
+    expected_html: bool,
     done: AtomicU64,
     // eD2k credits done only after a verified part is durable. Keep its
     // rate sample independent of disk scans, retries and part boundaries.
     received: AtomicU64,
     verifying: AtomicBool,
+    ed2k_state: Mutex<Option<PeerPhase>>,
+    ed2k_diagnostics: Mutex<Option<crate::model::Ed2kDiagnostics>>,
+    http_diagnostics: Mutex<Option<HttpDiagnostics>>,
     total: AtomicU64,
     connections: AtomicU32,
     disposition: Mutex<Option<String>>,
@@ -74,11 +82,37 @@ struct Progress {
 }
 
 impl Progress {
+    fn set_http_diagnostics(&self, sample: HttpDiagnostics) {
+        if let Ok(mut value) = self.http_diagnostics.lock() {
+            *value = Some(sample);
+        }
+    }
+
+    fn http_diagnostics(&self) -> Option<HttpDiagnostics> {
+        self.http_diagnostics.lock().ok().and_then(|v| *v)
+    }
+
+    fn set_ed2k_diagnostics(&self, sample: crate::model::Ed2kDiagnostics) {
+        if let Ok(mut value) = self.ed2k_diagnostics.lock() {
+            *value = Some(sample);
+        }
+    }
+
+    fn set_ed2k_phase(&self, phase: PeerPhase) {
+        if let Ok(mut state) = self.ed2k_state.lock() {
+            *state = Some(phase);
+        }
+    }
+
     fn ed2k_phase(&self) -> PeerPhase {
         if self.verifying.load(Ordering::Relaxed) {
             PeerPhase::Checking
         } else {
-            PeerPhase::Sharing
+            self.ed2k_state
+                .lock()
+                .ok()
+                .and_then(|v| *v)
+                .unwrap_or(PeerPhase::Sharing)
         }
     }
 }
@@ -234,16 +268,46 @@ impl Scheduler {
                     self.save();
                 }
                 Ok(Command::Resume(ids)) => self.resume(ids),
-                Ok(Command::ChangeSource { gid, source }) => {
-                    match self.change_source(&gid, source) {
+                Ok(Command::SetHttpLimit { gid, limit }) => {
+                    if let Err(error) = self.set_http_limit(&gid, limit) {
+                        self.report(error);
+                    }
+                }
+                Ok(Command::SelectFiles { .. }) => {
+                    self.report(anyhow::anyhow!("只能修改 BT 任务的文件选择"))
+                }
+                Ok(Command::ChangeSource {
+                    gid,
+                    source,
+                    restart,
+                }) => {
+                    let result = if restart {
+                        self.apply_source(&gid, source.clone(), true)
+                    } else {
+                        self.change_source(&gid, source.clone())
+                    };
+                    match result {
                         Ok(retained) => {
                             let _ = self.events.send(Event::SourceChanged { gid, retained });
                         }
                         Err(error) => {
-                            let _ = self.events.send(Event::SourceChangeFailed {
-                                gid,
-                                error: format!("{error:#}"),
-                            });
+                            let event = if let Some(conflict) =
+                                error.downcast_ref::<transfer::SourceConflict>()
+                            {
+                                Event::SourceConflict {
+                                    gid,
+                                    source,
+                                    reason: conflict.reason.into(),
+                                    done: conflict.done,
+                                    total: conflict.total,
+                                }
+                            } else {
+                                Event::SourceChangeFailed {
+                                    gid,
+                                    error: format!("{error:#}"),
+                                }
+                            };
+                            let _ = self.events.send(event);
                         }
                     }
                 }
@@ -321,6 +385,10 @@ impl Scheduler {
     }
 
     fn change_source(&mut self, gid: &str, source: String) -> Result<bool> {
+        self.apply_source(gid, source, false)
+    }
+
+    fn apply_source(&mut self, gid: &str, source: String, restart: bool) -> Result<bool> {
         let (index, updated) = self.queue.replacement(gid, source)?;
         let old = &self.queue.entries[index].task.source;
         let new = &updated.task.source;
@@ -351,18 +419,49 @@ impl Scheduler {
             }
         };
         let client = network::for_source(new, &self.client, &self.local_client);
-        let retained = self
-            .runtime
-            .block_on(transfer::rebind_checkpoint(client, old, new, &part))?;
-        if !retained && backup.is_some() {
-            // Removing the map prevents stale offsets from resurfacing after a
-            // restart. The staged bytes remain untouched until explicit resume.
-            fs::remove_file(&map)?;
-        }
-        if let Err(error) = self
-            .queue
-            .commit_replacement(&self.path, index, updated, retained)
-        {
+        let check = self.runtime.block_on(transfer::rebind_checkpoint(
+            client,
+            old,
+            new,
+            &updated.task.name,
+            &part,
+        ));
+        let retained = match check {
+            Err(error) if restart && error.is::<transfer::SourceConflict>() => false,
+            other => other?,
+        };
+        // Only an explicit restart may replace a non-empty payload. Keep
+        // a same-volume rollback file until the queue commit succeeds.
+        let mut previous = None;
+        let mut fresh = None;
+        let commit = (|| -> Result<()> {
+            if !retained {
+                if updated.check_part()? > 0 {
+                    ensure!(restart, "需先确认从头下载");
+                    let mut saved = tempfile::NamedTempFile::new_in(
+                        part.parent().context("临时文件目录无效")?,
+                    )?
+                    .into_temp_path();
+                    fs::rename(&part, &saved)?;
+                    saved.disable_cleanup(true);
+                    previous = Some(saved);
+                    fresh = updated.prepare_staging()?;
+                    ensure!(fresh.is_some(), "临时文件已被替换");
+                }
+                if backup.is_some() {
+                    fs::remove_file(&map)?;
+                }
+            }
+            self.queue
+                .commit_replacement(&self.path, index, updated, retained)
+        })();
+        if let Err(error) = commit {
+            drop(fresh);
+            if let Some(saved) = previous {
+                saved
+                    .persist_noclobber(&part)
+                    .context("恢复原临时文件失败")?;
+            }
             if let Some(file) = backup {
                 file.persist(&map)
                     .context("保存新地址失败，恢复原断点失败")?;
@@ -371,6 +470,12 @@ impl Scheduler {
         }
         if let Some(mut created) = created {
             created.disable_cleanup(true);
+        }
+        if let Some(mut fresh) = fresh {
+            fresh.disable_cleanup(true);
+        }
+        if let Some(mut saved) = previous {
+            saved.disable_cleanup(false);
         }
         self.sites.forget(gid);
         Ok(retained)
@@ -442,6 +547,18 @@ impl Scheduler {
                 }
             }
         }
+        if self.settings.connections != settings.connections
+            || self.settings.extra.sites != settings.extra.sites
+        {
+            for entry in &self.queue.entries {
+                if let Some(job) = self.active.get(&entry.task.gid) {
+                    job.limiter.bind_connections(
+                        limits::ceiling(settings, job.site),
+                        entry.task.http_limit,
+                    );
+                }
+            }
+        }
         self.settings = settings.clone();
         self.refresh_limit();
         Ok(())
@@ -474,6 +591,8 @@ impl Scheduler {
             }
             let (cancel, rx) = watch::channel(false);
             let progress = Arc::new(Progress {
+                expected_binary: transfer::binary_name(&entry.task.name),
+                expected_html: transfer::html_name(&entry.task.name),
                 done: AtomicU64::new(entry.task.done),
                 total: AtomicU64::new(entry.task.total),
                 ..Progress::default()
@@ -481,12 +600,11 @@ impl Scheduler {
             let job = Job {
                 source: entry.task.source.clone(),
                 part: entry.part(),
-                connections: site.map_or(self.settings.connections, |index| {
-                    self.settings.connections.min(rules[index].connections)
-                }),
+                connections: limits::ceiling(&self.settings, site),
                 network: self.settings.extra.network.clone(),
             };
             let limiter = self.limiter.for_job(self.sites.bucket(site));
+            limiter.bind_connections(job.connections, entry.task.http_limit);
             let control = Control {
                 progress: progress.clone(),
                 cancel: rx,
@@ -494,14 +612,12 @@ impl Scheduler {
             };
             let future = if entry.ed2k.is_some() {
                 self.runtime.spawn(ed2k::download(job, control))
+            } else if media::matches(&job.source) {
+                self.runtime.spawn(media::download(job, control))
             } else {
                 let client =
                     network::for_source(&job.source, &self.client, &self.local_client).clone();
-                if media::matches(&job.source) {
-                    self.runtime.spawn(media::download(client, job, control))
-                } else {
-                    self.runtime.spawn(transfer::download(client, job, control))
-                }
+                self.runtime.spawn(transfer::download(client, job, control))
             };
             let previous = if entry.ed2k.is_some() {
                 entry.task.peers = Some(progress.ed2k_phase());
@@ -526,7 +642,7 @@ impl Scheduler {
             if let Some(index) = site {
                 occupied[index] += 1;
             }
-            entry.task.status = Status::Active;
+            entry.set_unpublished(Status::Active);
         }
         self.capacity.idle(Protocol::Http);
     }
@@ -541,11 +657,11 @@ impl Scheduler {
             }
         }
         for index in 0..self.queue.entries.len() {
-            let task = &mut self.queue.entries[index].task;
-            if ids.contains(&task.gid) {
-                match task.status {
+            let entry = &mut self.queue.entries[index];
+            if ids.contains(&entry.task.gid) {
+                match entry.task.status {
                     Status::Active => self.finish(index, target),
-                    Status::Waiting => task.status = target,
+                    Status::Waiting => entry.set_unpublished(target),
                     _ => (),
                 }
             }
@@ -574,8 +690,19 @@ impl Scheduler {
                 }
                 let counter = if entry.ed2k.is_some() {
                     task.peers = Some(active.progress.ed2k_phase());
+                    task.diagnostics = active
+                        .progress
+                        .ed2k_diagnostics
+                        .lock()
+                        .ok()
+                        .and_then(|v| *v)
+                        .map(TransferDiagnostics::Ed2k);
                     active.progress.received.load(Ordering::Relaxed)
                 } else {
+                    task.diagnostics = active
+                        .progress
+                        .http_diagnostics()
+                        .map(TransferDiagnostics::Http);
                     task.done
                 };
                 let checking = task.peers == Some(PeerPhase::Checking);
@@ -643,6 +770,7 @@ impl Scheduler {
         entry.task.speed = 0;
         entry.task.connections = 0;
         entry.task.peers = None;
+        entry.task.diagnostics = None;
         entry.task.done = active.progress.done.load(Ordering::Relaxed);
         entry.task.total = active.progress.total.load(Ordering::Relaxed);
         if let Ok(segments) = active.progress.segments.lock() {
@@ -650,7 +778,7 @@ impl Scheduler {
         }
         match result {
             Ok(false) => {
-                entry.task.status = stopped;
+                entry.set_unpublished(stopped);
                 entry.refresh_checkpoint();
             }
             Ok(true) => {
@@ -672,9 +800,18 @@ fn publish(entry: &mut Entry, reserved: &[PathBuf]) -> Result<()> {
         "已下载数据长度不符"
     );
     let part = entry.part();
+    // A late name collision can change the destination. Only the validated
+    // staging file is ours. If its identity is unavailable, still publish
+    // the download without allowing later removal of the local file.
+    let stamp = crate::storage::output::capture(&part).ok().flatten();
+    ensure!(
+        stamp.as_ref().is_none_or(|s| s.len() == size),
+        "临时文件长度已变化"
+    );
     let path = files::finalize(&part, &entry.task.path, reserved)?;
     let _ = fs::remove_file(transfer::checkpoint(&part));
     entry.set_path(path);
+    entry.task.output_stamp = stamp;
     entry.task.total = size;
     entry.task.status = Status::Complete;
     Ok(())
@@ -693,6 +830,99 @@ mod tests {
             paused: true,
             files: None,
         }
+    }
+
+    #[cfg(any(windows, unix))]
+    #[test]
+    fn output_stamp_follows_the_staged_file_through_numbering_and_restart() -> Result<()> {
+        use crate::storage::output::capture;
+        for source in [
+            "https://example.org/hello.txt",
+            "https://example.org/hello.m3u8",
+            "https://example.org/hello.mpd",
+            "ed2k://|file|hello.txt|3|A448017AAF21D8525FC10AE87AA6729D|/",
+        ] {
+            let root = tempfile::tempdir()?;
+            let path = root.path().join("queue.json");
+            let mut queue = Session::load(&path)?;
+            queue.admit(Submission {
+                source: source.into(),
+                directory: root.path().join("downloads"),
+                filename: (!source.starts_with("ed2k:")).then(|| "hello.txt".into()),
+                paused: false,
+                files: None,
+            })?;
+            let entry = &mut queue.entries[0];
+            let part = entry.part();
+            let taken = entry.task.path.clone();
+            fs::write(&part, b"abc")?;
+            let stamp = capture(&part)?;
+            assert!(stamp.is_some());
+            fs::write(&taken, b"old")?;
+            entry.task.done = 3;
+            publish(entry, &[])?;
+            assert_eq!(entry.task.name, "hello (1).txt");
+            assert_eq!(entry.task.output_stamp, stamp);
+            assert_eq!(capture(&entry.task.path)?, stamp);
+            assert_eq!(fs::read(&taken)?, b"old");
+            let published = entry.task.path.clone();
+            queue.save(&path)?;
+
+            // Keep the original alive to guarantee a distinct file ID,
+            // even when the new occupant has exactly the same contents.
+            fs::rename(&published, root.path().join("moved"))?;
+            fs::write(&published, b"abc")?;
+            let restored = Session::load(&path)?;
+            let task = &restored.entries[0].task;
+            assert_eq!(task.status, Status::Complete);
+            assert_eq!(task.path, published);
+            assert_eq!(task.output_stamp, stamp);
+            assert_ne!(task.output_stamp, capture(&published)?);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn failed_publication_never_commits_an_output_stamp() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut queue = Session::load(&root.path().join("queue.json"))?;
+        queue.admit(ed2k_item(root.path()))?;
+        let entry = &mut queue.entries[0];
+        let part = entry.part();
+        fs::write(&part, b"abc")?;
+        entry.task.done = 3;
+        // Force finalize to reject the target after the length check.
+        entry.task.path = part.clone();
+        assert!(publish(entry, &[]).is_err());
+        assert!(entry.task.output_stamp.is_none());
+        assert_ne!(entry.task.status, Status::Complete);
+        assert_eq!(fs::read(part)?, b"abc");
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unavailable_output_stamp_does_not_block_publication_or_get_backfilled() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("queue.json");
+        let mut queue = Session::load(&path)?;
+        queue.admit(ed2k_item(root.path()))?;
+        let entry = &mut queue.entries[0];
+        let part = entry.part();
+        fs::write(&part, b"abc")?;
+        entry.task.done = 3;
+        // A shared write handle permits renaming but prevents capture from
+        // excluding writers. Closing it later must not grant a new stamp.
+        let busy = fs::File::options().write(true).open(&part)?;
+        assert!(crate::storage::output::capture(&part).is_err());
+        publish(entry, &[])?;
+        drop(busy);
+        assert_eq!(entry.task.status, Status::Complete);
+        assert_eq!(fs::read(&entry.task.path)?, b"abc");
+        assert!(entry.task.output_stamp.is_none());
+        queue.save(&path)?;
+        assert!(Session::load(&path)?.entries[0].task.output_stamp.is_none());
+        Ok(())
     }
 
     #[test]
@@ -822,6 +1052,7 @@ mod tests {
         entry.task.total = 0;
         entry.task.done = 2;
         assert!(publish(entry, &[]).is_err());
+        assert!(entry.task.output_stamp.is_none());
         assert!(!entry.task.path.exists());
         assert!(part.exists() && checkpoint.exists());
         fs::write(&part, b"abc")?;

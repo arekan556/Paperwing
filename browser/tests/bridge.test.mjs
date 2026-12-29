@@ -21,10 +21,17 @@ test("stable Chrome & Edge origin, restricted permissions and functional package
     .map(ch => String.fromCharCode(97 + parseInt(ch, 16))).join("");
   assert.equal(id, "ibmcjdmkoiibgppmlaojiffhajnemknk");
   const registration = await fixture("register.ps1");
+  assert.equal(HOST, "app.peregrine_falcon.bridge");
   assert(registration.includes(id) && registration.includes(HOST));
+  assert(registration.includes("'PeregrineFalcon\\NativeMessaging'"));
+  assert(registration.includes("'Paperwing.exe'"));
+  assert(registration.includes("'Paperwing desktop link bridge'"));
   assert(registration.includes("Software\\Google\\Chrome\\NativeMessagingHosts\\"));
   assert(registration.includes("Software\\Microsoft\\Edge\\NativeMessagingHosts\\"));
   assert(!registration.includes("LocalMachine"));
+  assert.equal(manifest.name, "Paperwing");
+  assert.equal(manifest.action.default_title, manifest.name);
+  assert.match(manifest.description, /Paperwing/);
   assert.equal(manifest.manifest_version, 3);
   assert.equal(manifest.incognito, "not_allowed");
   assert.equal(manifest.version, "1.0.0");
@@ -213,6 +220,7 @@ test("context actions send the explicit target, never the tab or hidden browser 
   await import("../extension/background.js");
   mock.listeners.install();
   assert.equal(mock.menus.length, 3);
+  assert(mock.menus.every(menu => menu.title.includes("Paperwing")));
   assert.equal(mock.calls.length, 0);
   const tab = { id: 10, url: "https://unrelated.example.org/" };
   const item = { linkUrl: one, srcUrl: two, selectionText: one + "\n" + two };
@@ -266,8 +274,8 @@ test("popup scan only runs on demand, adds chosen media and leaves sending expli
   let scans = 0;
   mock.chrome.scripting = { executeScript: async ({ target }) => {
     scans++;
-    assert.deepEqual(target, { tabId: 9 });
-    return [{ result: [two, "file:///secret", two] }];
+    assert.deepEqual(target, scans > 1 ? { tabId: 9, documentIds: ["doc-a"] } : { tabId: 9 });
+    return [{ frameId: 0, documentId: "doc-a", result: [two, "file:///secret", two] }];
   } };
   globalThis.chrome = mock.chrome;
   globalThis.document = { getElementById: id => nodes[id], createElement: () => new Element() };
@@ -680,6 +688,8 @@ test("a failed preferences write cannot trap optional permission on or leave a h
 
 test("the popup package includes only local resources with keyboard accessible controls", async () => {
   const html = await fixture("extension/popup.html");
+  assert.match(html, /<title>Paperwing<\/title>/);
+  assert.match(html, /<svg\b[^>]+role="img"[^>]+aria-label="Paperwing"/);
   assert.doesNotMatch(html, /<script(?![^>]+\bsrc=)|\bon(?:click|load|error)=/i);
   for (const [, file] of html.matchAll(/(?:src|href)="([^"]+)"/g)) {
     assert.match(file, /^(?:icons\/)?[a-z0-9]+\.(?:css|js|png)$/i);
@@ -885,7 +895,7 @@ test("resource scan drops credentials, ad beacons, private URLs, redirects witho
     base + "demo.mp4?access_token=abc", base + "demo.mp4?X-Amz-Signature=ab", base + "demo.mp4?%74oken=secret",
     base + "demo.mp4?auth_key=private", base + "demo.mp4?redirect=https%3A%2F%2Fsecret.example.org",
     "https://ads.example.org/1234.mp4", "https://ad.doubleclick.net/hello.mp4", base + "preroll/ad.mp4",
-    base + "analytics/track.mp3", base + "playlist.mpd", base + "chunk-000012.mp4", base + "seg_8.m4a",
+    base + "analytics/track.mp3", base + "drm/playlist.mpd", base + "chunk-000012.mp4", base + "seg_8.m4a",
     base + "init.mp4", base + "123.m4s", base + "part_024.ts", base + "file.mp4?range=1-123",
     base + "license/file.mp4", base + "keys/license.key"
   ];
@@ -932,6 +942,7 @@ test("resource scan keeps safe query values, caps results and excludes fragments
 
 async function resourcePopup(t, records, page = one) {
   const mock = mockExtension();
+  mock.chrome.tabs.onUpdated = { addListener(fn) { mock.listeners.tabUpdate = fn; } };
   mock.chrome.tabs.query = async () => [{ id: 9, url: page }];
   const html = await fixture("extension/popup.html");
   const nodes = Object.fromEntries([...html.matchAll(/ id="([^"]+)"/g)].map(([,key]) => [key, new Element()]));
@@ -939,10 +950,11 @@ async function resourcePopup(t, records, page = one) {
   let scans = 0;
   mock.chrome.scripting = { executeScript: async ({ target, func, args }) => {
     scans++;
-    assert.deepEqual(target, { tabId: 9 });
+    assert.equal(target.tabId, 9);
+    if (target.documentIds) assert.deepEqual(target.documentIds, ["doc-a"]);
     assert.equal(func, visibleMedia);
-    assert.deepEqual(args, [true]);
-    return [{ result: records }];
+    if (typeof records === "function") return records({ target, func, args });
+    return [{ frameId: 0, documentId: "doc-a", result: records }];
   } };
   globalThis.chrome = mock.chrome;
   globalThis.document = { getElementById: id => nodes[id], createElement: () => new Element() };
@@ -1073,6 +1085,25 @@ const plain = (value, attrs = {}) => ({ parent: mediaNode("DIV", attrs), value }
 const ed2k = "ed2k://|file|example.iso|5829044224|EF68EB4F1F5DC60EC76354786BC05C01|/";
 const bt = "magnet:?xt=urn:btih:" + hash + "&dn=example.iso&xl=5829044224";
 const thunder = value => "thunder://" + Buffer.from("AA" + value + "ZZ").toString("base64");
+
+test("eD2k page results honor the native name and size limits before sending a mixed batch", () => {
+  const file = (name, size = 1234) => ed2k.replace("example.iso", name).replace("5829044224", String(size));
+  const invalid = [
+    file("too-big.iso", 2 ** 38 + 1), file("C#sharp.iso"), file("COM1.exe"), file("con"),
+    file("COM%C2%B9.iso"), file("Lpt5%20.7z"), file("CONIN$.iso"), file("CONOUT$.iso"),
+    file("Nul.txt"), file("prn.txt"), file("aux.iso"), file("a%C2%85b.iso"),
+    file("a%C2%9Fb.iso"), file("a%D8%9Cb.iso"), file("a%E2%80%A8b.iso"), file("a%E2%80%A9b.iso")
+  ];
+  for (const link of invalid) {
+    assert.equal(candidate(link), null, link);
+    assert.equal(candidate(thunder(link)), null, link);
+  }
+  const allowed = [one, bt, file("C%23sharp.iso", 2 ** 38), file("COM10.tar.gz"), file("LPT0")];
+  const inputs = [...invalid, ...allowed, ...invalid.map(thunder)];
+  const rows = pageResources(inputs.map(href => mediaNode("A", { href })));
+  assert.deepEqual(rows.map(r => r.url), allowed);
+  assert.deepEqual(prepare(rows.map(r => r.url).join("\n")).links, allowed);
+});
 
 async function downloadFields() {
   const html = await fixture("tests/imsdn-24h2.html");
@@ -1381,4 +1412,277 @@ test("display names and sizes in the picker come from the validated URI instead 
   await nodes.results.children[1].children[0].click();
   await nodes.send.click();
   assert.deepEqual(mock.calls.at(-1).payload.links, [ed2k]);
+});
+
+test("resource search uses only a unique public filename on an unnamed endpoint", async t => {
+  const paths = [
+    "get?FILENAME=report.pdf&id=834712", "get?file=video.mp4", "get?download=lecture.epub",
+    "setup.exe?filename=release-notes.pdf", "get?file=first.zip&filename=second.pdf",
+    "export?file=report%2Fother.pdf", "get?download=unsafe%40example.org.zip"
+  ];
+  const records = paths.map(path => ({ url: "https://example.org/" + path, kind: "file", name: "forged.exe" }));
+  const { nodes, mock } = await resourcePopup(t, records, website);
+  await nodes.scan.click();
+  const text = el => [el.textContent, ...el.children.map(text)].join(" ");
+  const labels = nodes.results.children.map(text);
+  for (const [index, name] of ["report.pdf", "video.mp4", "lecture.epub", "setup.exe"].entries()) {
+    assert(labels[index].includes(name), name);
+  }
+  assert.doesNotMatch(labels.join(" "), /forged|release-notes|first\.zip|second\.pdf|other\.pdf|unsafe|834712/);
+  assert(!nodes.results.children.some(row => /[?&]|834712/.test(row.children[1].title)));
+  nodes["resource-search"].value = "report";
+  nodes["resource-search"].listeners.input();
+  assert.equal(nodes.results.children.length, 1);
+  await nodes.results.children[0].children[0].click();
+  await nodes.send.click();
+  assert.deepEqual(mock.calls.at(-1).payload.links, [records[0].url]);
+});
+
+function interactivePage(items) {
+  const state = { documentId: "doc-a", items, queries: [], hints: [] };
+  state.inject = ({ target, func, args }) => {
+    state.queries.push({ target, args });
+    const result = runInNewContext("(" + func + ")(args[0], null, hints)", {
+      args, URL, atob, TextEncoder, TextDecoder, hints: state.hints,
+      location: new URL(website), document: { baseURI: website, querySelectorAll: () => state.items },
+      getComputedStyle: () => ({ visibility: "visible" })
+    });
+    return [{ frameId: 0, documentId: state.documentId, result: structuredClone(result) }];
+  };
+  return state;
+}
+const rowText = node => [node.textContent, ...node.children.map(rowText)].join(" ");
+const publicList = count => Array.from({ length: count }, (_, i) =>
+  mediaNode("A", { href: "https://files.example.org/" + (i === 120 ? "archive.iso" : i + ".zip") }));
+
+test("popup pages, resets search and size filters, and preserves selections across unseen pages", async t => {
+  const page = interactivePage(publicList(150));
+  const { nodes, mock } = await resourcePopup(t, page.inject, website);
+  page.hints = [{ url: page.items[120].href, status: 200, mime: "application/octet-stream", bytes: 15 * 1024 ** 2 }];
+  await nodes.scan.click();
+  assert.equal(nodes.results.children.length, 20);
+  assert.match(nodes["resource-title"].textContent, /150/);
+  await nodes.results.children[2].children[0].click();
+  await nodes["resource-next"].click();
+  assert.match(rowText(nodes.results.children[0]), /20\.zip/);
+  await nodes["resource-prev"].click();
+  assert(nodes.results.children[2].children[0].checked);
+  nodes["resource-search"].value = "iSo";
+  await nodes["resource-search"].listeners.input();
+  assert.equal(nodes.results.children.length, 1);
+  await nodes.results.children[0].children[0].click();
+  nodes["resource-size"].value = "100";
+  await nodes["resource-size"].listeners.change();
+  assert.equal(nodes.results.children.length, 0);
+  assert.equal(nodes.picker.hidden, false);
+  assert.equal(nodes.send.disabled, false);
+  await nodes["resource-reset"].click();
+  assert.equal(nodes["resource-size"].value, "all");
+  assert.equal(nodes["resource-search"].value, "");
+  assert.equal(nodes.results.children.length, 20);
+  await nodes.send.click();
+  assert.deepEqual(mock.calls.at(-1).payload, { links: [page.items[2].href, page.items[120].href] });
+  assert.equal(page.queries.at(-1).args[0].verify, true);
+  assert.deepEqual(page.queries.at(-1).target.documentIds, ["doc-a"]);
+});
+
+test("popup rejects an expired selection after an in-document removal or same-URL navigation", async t => {
+  const page = interactivePage(publicList(4));
+  const { nodes, mock } = await resourcePopup(t, page.inject, website);
+  await nodes.scan.click();
+  await nodes["select-visible"].click();
+  page.items.pop();
+  await nodes.send.click();
+  assert.equal(nodes.status.className, "error");
+  assert.deepEqual(mock.calls.map(c => c.payload), [pingPayload]);
+  await nodes.rescan.click();
+  await nodes["select-visible"].click();
+  if (nodes.send.disabled) await nodes["select-visible"].click();
+  await nodes.review.click();
+  page.documentId = "doc-b";
+  await nodes.send.click();
+  assert.equal(nodes.status.className, "error");
+  assert.deepEqual(mock.calls.map(c => c.payload), [pingPayload]);
+});
+
+test("popup switches grouped sources, keeps the selected URL after refresh and submits just that manifest", async t => {
+  const cdn = "https://media.example.org/";
+  const page = interactivePage([mediaNode("VIDEO", { currentSrc: cdn + "film.mp4", paused: false },
+    ["film.mpd", "film.m3u8"].map(name => mediaNode("SOURCE", { src: cdn + name })))]);
+  const { nodes, mock } = await resourcePopup(t, page.inject, website);
+  await nodes.scan.click();
+  assert.equal(nodes.results.children.length, 1);
+  assert.match(rowText(nodes.results), /DASH/);
+  assert.match(rowText(nodes.results), /HLS/);
+  await nodes.playing.click();
+  const select = nodes.results.children[0].children.find(c => c.listeners.change);
+  select.value = select.children.find(c => /DASH/.test(c.textContent)).value;
+  select.listeners.change();
+  await nodes.rescan.click();
+  assert.equal(nodes.links.value, cdn + "film.mpd");
+  await nodes.send.click();
+  assert.deepEqual(mock.calls.at(-1).payload, { links: [cdn + "film.mpd"] });
+  assert.match(nodes.status.textContent, /画质/);
+});
+
+test("popup shows missing volume numbers and submits only the listed volumes as a group", async t => {
+  const urls = ["001", "003"].map(n => "https://files.example.org/package.7z." + n);
+  const page = interactivePage(urls.map(href => mediaNode("A", { href })));
+  const { nodes, mock } = await resourcePopup(t, page.inject, website);
+  await nodes.scan.click();
+  assert.equal(nodes.results.children.length, 1);
+  assert.match(rowText(nodes.results), /缺.*002/);
+  await nodes["select-visible"].click();
+  await nodes.send.click();
+  assert.deepEqual(mock.calls.at(-1).payload, { links: urls });
+});
+
+test("popup refuses an oversized cross-page selection as a unit, with scan-limit feedback", async t => {
+  const page = interactivePage(publicList(3001));
+  const { nodes } = await resourcePopup(t, page.inject, website);
+  await nodes.scan.click();
+  assert.equal(nodes["resource-limit"].hidden, false);
+  for (let i = 0; i < 5; i++) {
+    await nodes["select-visible"].click();
+    await nodes["resource-next"].click();
+  }
+  await nodes["select-visible"].click();
+  assert.equal(nodes.links.value.split("\n").length, 100);
+  assert.match(nodes.status.textContent, /100/);
+  assert.equal(nodes.status.className, "error");
+  await nodes["clear-selection"].click();
+  assert.equal(nodes.send.disabled, true);
+});
+
+test("a late page scan after leaving the picker cannot unlock an unrelated in-flight manual send", async t => {
+  const page = interactivePage(publicList(30));
+  const { nodes, mock } = await resourcePopup(t, page.inject, website);
+  await nodes.scan.click();
+  const gate = Promise.withResolvers();
+  const previous = mock.chrome.scripting.executeScript;
+  mock.chrome.scripting.executeScript = async call => { await gate.promise; return previous(call); };
+  const request = nodes["resource-next"].click();
+  await flush();
+  await nodes.back.click();
+  nodes.links.value = two;
+  nodes.links.listeners.input();
+  const sent = Promise.withResolvers();
+  mock.chrome.runtime.sendNativeMessage = async () => sent.promise;
+  const sending = nodes.send.click();
+  gate.resolve();
+  await request;
+  const locked = nodes.send.disabled;
+  sent.resolve({ ok: true });
+  await sending;
+  assert.equal(locked, true);
+  assert.equal(nodes.status.className, "success");
+  assert.equal(nodes.picker.hidden, true);
+});
+
+test("rapid typing coalesces scans, and an old query cannot replace a newer filter", async t => {
+  const page = interactivePage(publicList(150));
+  const { nodes } = await resourcePopup(t, page.inject, website);
+  await nodes.scan.click();
+  const input = nodes["resource-search"];
+  const pending = [];
+  for (const term of ["a", "ar", "arc", "archive.iso"]) {
+    input.value = term;
+    pending.push(input.listeners.input());
+    await flush();
+  }
+  await Promise.all(pending);
+  assert.equal(page.queries.length, 2);
+  assert.equal(nodes.results.children.length, 1);
+  assert.match(rowText(nodes.results), /archive\.iso/);
+  await nodes.rescan.click();
+  assert.equal(input.value, "");
+  assert.equal(nodes.results.children.length, 20);
+});
+
+test("two review passes recheck both the previous and the latest page choice before sending", async t => {
+  const page = interactivePage(publicList(3));
+  const { nodes, mock } = await resourcePopup(t, page.inject, website);
+  for (const index of [0, 2]) {
+    await nodes.scan.click();
+    await nodes.results.children[index].children[0].click();
+    await nodes.review.click();
+  }
+  page.items[0].hidden = true;
+  await nodes.send.click();
+  assert.equal(nodes.status.className, "error");
+  assert.deepEqual(mock.calls.map(call => call.payload), [pingPayload]);
+});
+
+test("the popup preserves the first selection when a second page exceeds the encoded 128 KiB batch", async t => {
+  const urls = Array.from({ length: 22 }, (_, i) => "https://files.example.org/" + "z".repeat(7300) + i + ".zip");
+  const page = interactivePage(urls.map(href => mediaNode("A", { href })));
+  const { nodes, mock } = await resourcePopup(t, page.inject, website);
+  await nodes.scan.click();
+  await nodes["select-visible"].click();
+  const previous = nodes.links.value.split("\n");
+  assert(previous.length > 0 && previous.length < urls.length);
+  await nodes["resource-next"].click();
+  await nodes["select-visible"].click();
+  assert.equal(nodes.status.className, "error");
+  assert.match(nodes.status.textContent, /128/);
+  assert.deepEqual(nodes.links.value.split("\n"), previous);
+  assert.deepEqual(mock.calls.map(call => call.payload), [pingPayload]);
+});
+
+test("a same-address reload between verification and delivery invalidates the popup document", async t => {
+  const page = interactivePage(publicList(2));
+  const { nodes, mock } = await resourcePopup(t, page.inject, website);
+  await nodes.scan.click();
+  await nodes["select-visible"].click();
+  const inject = mock.chrome.scripting.executeScript;
+  mock.chrome.scripting.executeScript = async call => {
+    const packet = await inject(call);
+    mock.listeners.tabUpdate?.(9, { status: "loading" });
+    return packet;
+  };
+  await nodes.send.click();
+  assert.equal(nodes.status.className, "error");
+  assert.deepEqual(mock.calls.map(call => call.payload), [pingPayload]);
+});
+
+test("the popup restores a still-present source before selection and the play control selects the actual stream", async t => {
+  const cdn = "https://media.example.org/";
+  const page = interactivePage([mediaNode("VIDEO", { currentSrc: cdn + "film.mp4", paused: false },
+    [mediaNode("SOURCE", { src: cdn + "film.mpd" })])]);
+  const { nodes } = await resourcePopup(t, page.inject, website);
+  await nodes.scan.click();
+  const getMenu = () => nodes.results.children[0].children.find(c => c.listeners.change);
+  const menu = getMenu();
+  nodes.results.scrollTop = 77;
+  menu.value = menu.children.find(c => /DASH/.test(c.textContent)).value;
+  menu.listeners.change();
+  assert.equal(nodes.results.scrollTop, 77);
+  await nodes.rescan.click();
+  await nodes["select-visible"].click();
+  assert.equal(nodes.links.value, cdn + "film.mpd");
+  await nodes.playing.click();
+  assert.equal(nodes.links.value, cdn + "film.mp4");
+  assert.equal(getMenu().value, "0");
+});
+
+test("same-named HLS options expose distinct resolutions before the filename and select the exact playlist", async t => {
+  const cdn = "https://media.example.org/concert/";
+  const links = ["master.m3u8", "720p/index.m3u8", "1080p/index.m3u8", "manifest.mpd"].map(path => cdn + path);
+  const page = interactivePage(links.map(href => mediaNode("A", { href })));
+  const { nodes, mock } = await resourcePopup(t, page.inject, website);
+  await nodes.scan.click();
+  assert.equal(nodes.results.children.length, 1);
+  const source = () => nodes.results.children[0].children.find(el => el.listeners.change);
+  await nodes["select-visible"].click();
+  for (const [quality, target] of [["720p", links[1]], ["1080p", links[2]]]) {
+    const select = source();
+    const match = select.children.filter(option => option.textContent.startsWith(quality) && /HLS/.test(option.textContent));
+    assert.equal(match.length, 1);
+    select.value = match[0].value;
+    select.listeners.change();
+    assert.equal(nodes.links.value, target);
+    assert.match(rowText(nodes.results.children[0].children[1]), new RegExp(quality));
+  }
+  await nodes.send.click();
+  assert.deepEqual(mock.calls.at(-1).payload, { links: [links[2]] });
 });

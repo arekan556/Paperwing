@@ -1,5 +1,12 @@
 //! Exercise discovery, scheduling, verification and staging together. Only
 //! the remote server and uploaders are simulated, on ephemeral loopback ports.
+#[path = "discovery_tests.rs"]
+mod discovery_tests;
+#[path = "exchange_tests.rs"]
+mod exchange_tests;
+#[path = "queue_tests.rs"]
+mod queue_tests;
+
 use super::{
     super::{Control, Job, Network, Progress, files, limiter::Limiter},
     download_from,
@@ -103,6 +110,17 @@ impl Fixture {
         network: Network,
         serve: impl AsyncFnOnce(&TcpListener, &Progress, &watch::Sender<bool>) -> Result<()>,
     ) -> Result<(Result<bool>, u64)> {
+        self.run_until(connections, network, Duration::from_secs(10), serve)
+            .await
+    }
+
+    async fn run_until(
+        &self,
+        connections: u32,
+        network: Network,
+        budget: Duration,
+        serve: impl AsyncFnOnce(&TcpListener, &Progress, &watch::Sender<bool>) -> Result<()>,
+    ) -> Result<(Result<bool>, u64)> {
         let server = listener().await?;
         let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, server.local_addr()?.port());
         let job = Job {
@@ -118,9 +136,13 @@ impl Fixture {
             cancel,
             limiter: Arc::new(Limiter::new(0)),
         };
-        let client =
-            async { Ok::<_, anyhow::Error>(download_from(job, control, vec![address]).await) };
-        let (result, ()) = timeout(Duration::from_secs(10), async {
+        let directory = super::Directory {
+            home: Some(self.dir.path().to_owned()),
+            addresses: vec![address],
+            ..Default::default()
+        };
+        let client = async { Ok::<_, anyhow::Error>(download_from(job, control, directory).await) };
+        let (result, ()) = timeout(budget, async {
             tokio::try_join!(client, serve(&server, &progress, &pause))
         })
         .await??;
@@ -135,6 +157,14 @@ impl Fixture {
     }
 
     async fn await_upload(&self, peer: &TcpListener, index: usize) -> Result<TcpStream> {
+        self.await_upload_mask(peer, 1 << index).await
+    }
+
+    async fn await_upload_mask(&self, peer: &TcpListener, mask: u8) -> Result<TcpStream> {
+        Ok(self.await_upload_as(peer, mask).await?.0)
+    }
+
+    async fn await_upload_as(&self, peer: &TcpListener, mask: u8) -> Result<(TcpStream, [u8; 16])> {
         let (mut stream, _) = peer.accept().await?;
         stream.set_nodelay(true)?;
         let hello = frame(&mut stream, 0x01).await?;
@@ -152,7 +182,7 @@ impl Fixture {
             assert_eq!(frame(&mut stream, 0x4f).await?, hash);
             let mut status = hash.to_vec();
             status.extend((self.hashes.len() as u16).to_le_bytes());
-            status.push(1 << index); // Each peer offers exactly one part.
+            status.push(mask);
             send(&mut stream, 0xe3, 0x50, &status).await?;
         }
         let mut name = hash.to_vec();
@@ -166,7 +196,7 @@ impl Fixture {
             send(&mut stream, 0xe3, 0x52, &reply).await?;
         }
         assert_eq!(frame(&mut stream, 0x54).await?, hash);
-        Ok(stream)
+        Ok((stream, hello[1..17].try_into()?))
     }
 
     async fn slot(&self, peer: &TcpListener, index: usize) -> Result<TcpStream> {
@@ -176,7 +206,16 @@ impl Fixture {
     }
 
     async fn upload(&self, peer: &TcpListener, index: usize, data: &[u8]) -> Result<TcpStream> {
-        let mut stream = self.slot(peer, index).await?;
+        let stream = self.slot(peer, index).await?;
+        self.send_part(stream, index, data).await
+    }
+
+    async fn send_part(
+        &self,
+        mut stream: TcpStream,
+        index: usize,
+        data: &[u8],
+    ) -> Result<TcpStream> {
         let base = index * PART_SIZE as usize;
         let mut sent = 0;
         while sent < data.len() {
@@ -211,6 +250,34 @@ fn retry_settings(retries: u32) -> Network {
         retry_delay_ms: 100,
         ..Network::default()
     }
+}
+
+// Advance the long protocol timers only after the loopback exchange has
+// settled. Resume real time for socket I/O and the test's guard timeouts.
+async fn advance_queue_clock(seconds: u64) {
+    sleep(Duration::from_millis(25)).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(seconds)).await;
+    tokio::time::resume();
+    tokio::task::yield_now().await;
+}
+
+async fn live_state(
+    progress: &Progress,
+    ready: impl Fn(crate::model::Ed2kDiagnostics) -> bool,
+) -> Result<crate::model::Ed2kDiagnostics> {
+    Ok(timeout(Duration::from_secs(1), async {
+        loop {
+            let sample = *progress.ed2k_diagnostics.lock().unwrap();
+            if let Some(value) = sample
+                && ready(value)
+            {
+                return value;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?)
 }
 
 async fn drop_during_login(server: &TcpListener) -> Result<()> {
@@ -297,7 +364,7 @@ async fn authorized_one_ed2k_part() -> Result<()> {
     ensure!(link.size > PART_SIZE);
     let identity = *uuid::Uuid::new_v4().as_bytes();
     let start = std::time::Instant::now();
-    let servers = super::endpoints(&Network::default()).await?;
+    let servers = super::endpoints(&Network::default(), super::data_folder().as_deref()).await?;
     ensure!(servers.iter().all(|s| !s.ip().is_loopback()));
     let (tx, mut rx) = tokio::sync::mpsc::channel(128);
     let mut rejected = std::collections::HashSet::new();
@@ -485,7 +552,10 @@ async fn retry_empty_source_list_is_not_a_disconnect() -> Result<()> {
     let file = Fixture::new(&[b"good"])?;
     let (result, done) = file
         .run_with(1, retry_settings(2), async |server, _, _| {
-            file.discover(server, &[]).await
+            for _ in 0..3 {
+                file.discover(server, &[]).await?;
+            }
+            Ok(())
         })
         .await?;
     assert_eq!(done, 0);
@@ -494,6 +564,188 @@ async fn retry_empty_source_list_is_not_a_disconnect() -> Result<()> {
     assert!(
         !message.contains("中断") && !message.contains("已保留"),
         "{message}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_empty_lookup_can_recover_on_the_next_round() -> Result<()> {
+    let file = Fixture::new(&[b"good"])?;
+    let ready = listener().await?;
+    let (result, done) = file
+        .run_with(1, retry_settings(1), async |server, _, _| {
+            file.discover(server, &[]).await?;
+            file.discover(server, &[&ready]).await?;
+            file.upload(&ready, 0, b"good").await?;
+            Ok(())
+        })
+        .await?;
+    assert!(result?);
+    assert_eq!(done, 4);
+    assert_eq!(fs::read(&file.part)?, b"good");
+    Ok(())
+}
+
+#[tokio::test]
+async fn four_queued_peers_do_not_starve_a_ready_fifth_source() -> Result<()> {
+    let file = Fixture::new(&[b"good"])?;
+    let (a, b, c, d, ready) = (
+        listener().await?,
+        listener().await?,
+        listener().await?,
+        listener().await?,
+        listener().await?,
+    );
+    let (result, done) = file
+        .run(8, &[&a, &b, &c, &d, &ready], async |_, _| {
+            let mut queued = Vec::new();
+            for host in [&a, &b, &c, &d] {
+                let mut stream = file.await_upload(host, 0).await?;
+                send(&mut stream, 0xe3, 0x5c, &13u32.to_le_bytes()).await?;
+                queued.push(stream);
+            }
+            timeout(Duration::from_secs(2), file.upload(&ready, 0, b"good")).await??;
+            Ok(())
+        })
+        .await?;
+    assert!(result?);
+    assert_eq!(done, 4);
+    assert_eq!(fs::read(&file.part)?, b"good");
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_next_free_transfer_goes_to_an_already_granted_peer() -> Result<()> {
+    let block = vec![7; PART_SIZE as usize];
+    let file = Fixture::new(&[&block, &block, &block, &block, b"tail"])?;
+    let (a, b, c, d, spare) = (
+        listener().await?,
+        listener().await?,
+        listener().await?,
+        listener().await?,
+        listener().await?,
+    );
+    let (outcome, done) = file
+        .run(8, &[&a, &b, &c, &d, &spare], async |progress, pause| {
+            let mut first = file.await_upload_mask(&a, 0b10001).await?;
+            let mut others = [
+                file.await_upload(&b, 1).await?,
+                file.await_upload(&c, 2).await?,
+                file.await_upload(&d, 3).await?,
+            ];
+            let mut next = file.await_upload(&spare, 4).await?;
+            // Fill all four readers before granting a fifth upload slot.
+            send(&mut first, 0xe3, 0x55, &[]).await?;
+            for other in &mut others {
+                send(other, 0xe3, 0x55, &[]).await?;
+                frame(other, 0x47).await?;
+            }
+            assert_eq!(first.peek(&mut [0u8; 1]).await?, 1);
+            send(&mut next, 0xe3, 0x55, &[]).await?;
+            timeout(Duration::from_secs(2), async {
+                while !matches!(
+                    progress.ed2k_phase(),
+                    crate::model::PeerPhase::Ed2k {
+                        waiting: 0,
+                        transferring: 4,
+                        ..
+                    }
+                ) {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await?;
+            assert!(matches!(
+                next.try_read(&mut [0u8; 1]),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock
+            ));
+            let mut previous = file.send_part(first, 0, &block).await?;
+            // Both can supply the tail. Reusing the same fast peer forever
+            // would let the unused grant expire at the remote end.
+            let request = tokio::select! {
+                packet = frame(&mut next, 0x47) => packet?,
+                _ = frame(&mut previous, 0x47) => panic!("a granted peer was bypassed"),
+            };
+            assert_eq!(request[16..20], ((PART_SIZE * 4) as u32).to_le_bytes());
+            pause.send(true)?;
+            Ok(())
+        })
+        .await?;
+    assert!(!outcome?);
+    assert_eq!(done, PART_SIZE);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_one_connection_limit_and_actual_queue_grant_are_both_respected() -> Result<()> {
+    let file = Fixture::new(&[b"good"])?;
+    let first = listener().await?;
+    let spare = listener().await?;
+    let (outcome, done) = file
+        .run(1, &[&first, &spare], async |progress, pause| {
+            let mut stream = file.await_upload(&first, 0).await?;
+            send(&mut stream, 0xe3, 0x5c, &16u32.to_le_bytes()).await?;
+            assert!(
+                timeout(Duration::from_millis(100), spare.accept())
+                    .await
+                    .is_err()
+            );
+            assert_eq!(
+                progress.ed2k_phase(),
+                crate::model::PeerPhase::Ed2k {
+                    tried: 1,
+                    connecting: 0,
+                    waiting: 1,
+                    transferring: 0,
+                }
+            );
+            send(&mut stream, 0xe3, 0x55, &[]).await?;
+            frame(&mut stream, 0x47).await?;
+            assert_eq!(
+                progress.ed2k_phase(),
+                crate::model::PeerPhase::Ed2k {
+                    tried: 1,
+                    connecting: 0,
+                    waiting: 0,
+                    transferring: 1,
+                }
+            );
+            pause.send(true)?;
+            assert!(recv(&mut stream).await.is_err());
+            Ok(())
+        })
+        .await?;
+    assert!(!outcome?);
+    assert_eq!(done, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_all_failed_lookup_reports_attempts_without_peer_addresses() -> Result<()> {
+    let file = Fixture::new(&[b"good"])?;
+    let peer = listener().await?;
+    let (outcome, _) = file
+        .run_with(1, retry_settings(1), async |server, _, _| {
+            for _ in 0..2 {
+                file.discover(server, &[&peer]).await?;
+                let (mut socket, _) = peer.accept().await?;
+                frame(&mut socket, 0x01).await?;
+            }
+            Ok(())
+        })
+        .await?;
+    let error = outcome.unwrap_err();
+    let text = super::failure_message(&error);
+    assert!(
+        text.lines().next().unwrap().contains("握手时断开"),
+        "{text}"
+    );
+    assert!(
+        text.contains("握手时断开") && text.contains("找源 2 轮") && text.contains("尝试连接 2 次"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("127.0.0.1") && !text.contains("sample.bin") && !text.contains("ed2k://")
     );
     Ok(())
 }
@@ -679,7 +931,7 @@ async fn authorized_information_only_ed2k() -> Result<()> {
     };
     let link = crate::ed2k::FileLink::parse(&raw)?;
     let start = std::time::Instant::now();
-    let servers = super::endpoints(&Network::default()).await?;
+    let servers = super::endpoints(&Network::default(), super::data_folder().as_deref()).await?;
     eprintln!("PUBLIC ED2K server list fetched in {:?}", start.elapsed());
     let (tx, mut rx) = tokio::sync::mpsc::channel(128);
     let search_started = std::time::Instant::now();

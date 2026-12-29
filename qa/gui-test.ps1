@@ -15,7 +15,7 @@ public static class PeregrineGuiTest {
 '@
 $null=[PeregrineGuiTest]::SetThreadDpiAwarenessContext(-4)
 $p=Get-Process -Id $AppID
-if($p.MainWindowTitle -ne 'Peregrine Falcon'){throw 'Unexpected test window'}
+if($p.MainWindowTitle -ne 'Paperwing'){throw 'Unexpected test window'}
 $h=$p.MainWindowHandle
 $rect=[PeregrineGuiTest+Rect]::new()
 $null=[PeregrineGuiTest]::GetWindowRect($h,[ref]$rect)

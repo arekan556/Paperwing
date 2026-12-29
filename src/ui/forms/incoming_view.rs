@@ -10,27 +10,39 @@ fn offer_row(form: &Form, offers: &Offers, index: usize, cx: &Context<Desktop>) 
     let single = offers.rows.len() == 1;
     let magnet = offer.source.starts_with("magnet:");
     let summary = form.magnets.summary(&offer.source);
-    let origin = if summary.is_some() {
+    let origin = if let Some(choice) = &offer.choice {
+        choice.summary.clone()
+    } else if summary.is_some() {
         "BT 磁力".to_owned()
     } else {
         offer.origin.clone()
     };
-    let (glyph, color, tint) = if magnet {
+    let (glyph, color, tint) = if offer.media {
+        ("play", BLUE, 0xc6e3ffc4)
+    } else if magnet {
         ("torrent", 0x7253ce, 0xded7ffc4)
     } else if !offer.receipts.is_empty() {
         ("link", BLUE, 0xc6e3ffc4)
     } else {
         ("file", 0x198584, 0xbdeee9c4)
     };
-    // Only the display name and origin are safe for labels and tooltips.
-    let name = offer.name.clone();
+    // Keep the origin available after the choice summary replaces its line.
+    // Never use the URL or the internal variant key as a tooltip.
+    let tip = match &offer.choice {
+        Some(choice) => format!("{} · {} · {}", offer.name, offer.origin, choice.summary),
+        None => offer.name.clone(),
+    };
     let toggle = row()
         .id(("offer", index))
         .h_full()
         .flex_1()
         .min_w_0()
         .pl(px(12.))
-        .pr(px(if single || magnet { 8. } else { 18. }))
+        .pr(px(if single || magnet || offer.media {
+            8.
+        } else {
+            18.
+        }))
         .gap(px(10.))
         .cursor_pointer()
         .hover(|d| d.bg(rgba(0xb6dcff55)))
@@ -54,14 +66,17 @@ fn offer_row(form: &Form, offers: &Offers, index: usize, cx: &Context<Desktop>) 
                 .flex_1()
                 .gap(px(1.))
                 .child(
-                    div()
-                        .truncate()
-                        .line_height(px(19.))
+                    filename::line(&offer.name)
+                        .w_full()
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(if offer.selected { INK } else { GRAY }))
-                        .child(name.clone()),
+                        .text_color(rgb(if offer.selected { INK } else { GRAY })),
                 )
-                .child(options::muted(origin).truncate()),
+                .child(
+                    options::muted(origin)
+                        .w_full()
+                        .truncate()
+                        .when(offer.choice.is_some(), |d| d.text_color(rgb(0x245cab))),
+                ),
         )
         .when(offer.repeated > 1, |d| {
             d.child(
@@ -79,7 +94,7 @@ fn offer_row(form: &Form, offers: &Offers, index: usize, cx: &Context<Desktop>) 
         .when_some(summary.or_else(|| offer.size.map(bytes)), |d, size| {
             d.child(options::muted(size).flex_shrink_0())
         })
-        .tooltip(move |w, cx| Tooltip::new(name.clone()).max_w(px(460.)).build(w, cx))
+        .tooltip(move |w, cx| filename::tip(&tip, w, cx))
         .on_click(cx.listener(move |this, _, _, cx| this.toggle_offer(index, cx)));
 
     row()
@@ -93,6 +108,35 @@ fn offer_row(form: &Form, offers: &Offers, index: usize, cx: &Context<Desktop>) 
             d.border_b_1().border_color(rgba(0x6f9ac924))
         })
         .child(toggle)
+        .when(offer.media, |d| {
+            let source = offer.source.clone();
+            let label = if offer.choice.is_some() {
+                "更改画质"
+            } else {
+                "选择画质"
+            };
+            d.child(
+                row()
+                    .id(("select-quality", index))
+                    .h(px(28.))
+                    .px(px(8.))
+                    .mr(px(if single { 2. } else { 14. }))
+                    .gap(px(5.))
+                    .flex_shrink_0()
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .text_size(px(13.))
+                    .text_color(rgb(BLUE))
+                    .hover(|d| d.bg(rgb(PALE)))
+                    .active(|d| d.bg(rgb(0xd6e6fc)))
+                    .child(icon("list", 15., BLUE))
+                    .child(label)
+                    .tooltip(|w, cx| Tooltip::new("选择清晰度和音轨  Enter").build(w, cx))
+                    .on_click(
+                        cx.listener(move |this, _, w, cx| this.inspect_offer(&source, w, cx)),
+                    ),
+            )
+        })
         .when(magnet, |d| {
             d.child(
                 magnet::select_button(&offer.source, index, cx).mr(px(if single {
@@ -230,14 +274,34 @@ impl Desktop {
                         .line_clamp(2),
                 )
         } else {
-            let hint = if offers.rows.iter().any(|o| !o.receipts.is_empty()) {
-                "未勾选的浏览器下载将由浏览器处理".to_owned()
-            } else if let Some(free) = form.free_space {
-                format!("磁盘可用 {}", bytes(free))
-            } else {
-                String::new()
-            };
-            options::muted(hint).flex_1().min_w_0().truncate()
+            let browser = offers.rows.iter().any(|o| !o.receipts.is_empty());
+            let sizes = offers
+                .rows
+                .iter()
+                .filter(|o| o.selected)
+                .map(|o| form.magnets.offered_size(o));
+            let space = form.free_space.map(|free| space_hint(free, sizes));
+            col()
+                .flex_1()
+                .min_w_0()
+                .gap(px(2.))
+                .when_some(space, |d, (hint, short)| {
+                    d.child(
+                        options::muted(hint)
+                            .text_color(rgb(if short { RED } else { GRAY }))
+                            .text_size(px(12.))
+                            .line_height(px(17.))
+                            .truncate(),
+                    )
+                })
+                .when(browser, |d| {
+                    d.child(
+                        options::muted("未勾选的浏览器下载将由浏览器处理")
+                            .text_size(px(12.))
+                            .line_height(px(17.))
+                            .truncate(),
+                    )
+                })
         };
 
         floating_panel(572.)

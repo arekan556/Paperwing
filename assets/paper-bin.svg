@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="104" height="104" viewBox="0 0 104 104">
+  <defs>
+    <linearGradient id="pfa-pocket" x1="0" y1="0" x2=".9" y2=".6">
+      <stop stop-color="#1395ff"/>
+      <stop offset=".48" stop-color="#004aff"/>
+      <stop offset="1" stop-color="#112dc8"/>
+    </linearGradient>
+    <linearGradient id="pfa-ice" x1=".2" y1="0" x2=".68" y2="1">
+      <stop stop-color="#cff1ff"/>
+      <stop offset=".32" stop-color="#8cccff"/>
+      <stop offset=".74" stop-color="#4da1ff"/>
+      <stop offset="1" stop-color="#1975ff"/>
+    </linearGradient>
+    <linearGradient id="pfa-edge" x1=".15" y1=".1" x2="1" y2=".78">
+      <stop stop-color="#50b9ff"/>
+      <stop offset=".45" stop-color="#0f73fc"/>
+      <stop offset="1" stop-color="#002dc7"/>
+    </linearGradient>
+    <linearGradient id="pfa-bin" gradientUnits="userSpaceOnUse" x1="46" y1="42" x2="76" y2="99">
+      <stop stop-color="#bde7ff"/>
+      <stop offset=".3" stop-color="#7cbfff"/>
+      <stop offset=".72" stop-color="#388cff"/>
+      <stop offset="1" stop-color="#0655fa"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#pfa-edge)" d="M11.1 39.8 77.2 32l15 10.6-6.1 51.6-56.5 7.9-11.7-10.5Z"/>
+  <path fill="url(#pfa-pocket)" d="M11.1 39.8 77.2 32l15 10.6-66 8.3Z"/>
+  <path fill="#0929ba" opacity=".6" d="m77.2 32 15 10.6-16.4 2.1Z"/>
+  <path fill="url(#pfa-ice)" d="m11.1 39.8 15.1 11.1 3.4 51.2-11.7-10.5Z"/>
+  <path fill="#1979fc" opacity=".44" d="m11.1 39.8 18.5 62.3-11.7-10.5Z"/>
+  <path fill="url(#pfa-bin)" d="m26.2 50.9 66-8.3-6.1 51.6-56.5 7.9Z"/>
+  <path fill="#d9f9ff" opacity=".21" d="m26.2 50.9 66-8.3-64.6 30.8Z"/>
+  <path fill="#0350f9" opacity=".36" d="m92.2 42.6-6.1 51.6-56.5 7.9 52.1-11.2Z"/>
+  <g fill="none" stroke="#f4ffff" stroke-linejoin="round">
+    <path stroke-width="1.6" d="M11.1 39.8 77.2 32l15 10.6-66 8.3Z"/>
+    <path stroke-width="1.1" stroke-opacity=".78" d="m26.2 50.9 3.4 51.2m62.6-59.5-6.1 51.6"/>
+    <path stroke-width="2.5" stroke-linecap="round" stroke-opacity=".95" d="m41.6 60.7 1.1 27.7m15.5-29.9-.5 27.7m16.7-29.6-2.3 27.6"/>
+  </g>
+</svg>

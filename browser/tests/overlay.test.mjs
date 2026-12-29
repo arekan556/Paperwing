@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { createContext, runInContext } from "node:vm";
+import { createContext, runInContext, runInNewContext } from "node:vm";
+import { visibleMedia } from "../extension/common.js";
 
 const source = await readFile(new URL("../extension/overlay.js", import.meta.url), "utf8");
 const video = { url: "https://cdn.example.org/%E6%97%A5%E8%90%BD.mp4?quality=720p&id=27",
@@ -69,7 +70,7 @@ class Element extends Events {
     this.animation = { frames, options, currentTime: 0, cancel() { this.cancelled = true; } };
     return this.animation;
   }
-  get offsetWidth() { return this.className === "panel" ? 388 : 104; }
+  get offsetWidth() { return Math.min(parseFloat(this.style.maxWidth) || Infinity, this.className === "panel" ? 388 : 104); }
   get offsetHeight() { return this.className === "panel" ? 430 : 38; }
   getBoundingClientRect() {
     return { left: parseInt(this.style.left), top: parseInt(this.style.top),
@@ -145,8 +146,8 @@ function page(initial = rows, { frame = false, url = "https://example.org/list" 
     async sendMessage(message) {
       if (message.op === "pf-overlay-scan") {
         state.scans++;
-        assert.deepEqual(Object.keys(message), ["op"]);
-        return state.scanReply ? state.scanReply() :
+        assert(Object.keys(message).every(key => key === "op" || key === "view"));
+        return state.scanReply ? state.scanReply(structuredClone(message.view || {})) :
           { ok: true, rows: structuredClone(state.rows), intercept: state.intercept };
       }
       state.sent.push(structuredClone(message));
@@ -155,7 +156,7 @@ function page(initial = rows, { frame = false, url = "https://example.org/list" 
   };
   const dom = { openOrClosedShadowRoot: node => shadows.get(node) };
   const createWorld = runtime => createContext({
-    window, location: window.location, document, chrome: { runtime, dom }, URL, TextDecoder, atob,
+    window, location: window.location, document, chrome: { runtime, dom }, URL, TextDecoder, TextEncoder, atob,
     MutationObserver: observer("mutations"), PerformanceObserver: observer("resources"),
     CSSStyleSheet: class { replaceSync(css) { this.css = css; } },
     Date: { now: () => time },
@@ -196,6 +197,7 @@ test("overlay is isolated, top-frame only and inert on an empty page", async () 
   assert.equal(app.host.textContent, "");
   assert.deepEqual(app.host.attrs, { "data-pf-resource-layer": "1" });
   assert.equal(app.one("trigger").textContent, "资源 · 4");
+  assert.equal(app.one("panel").getAttribute("aria-label"), "Paperwing 页面资源");
   assert(app.one("panel").hidden);
   app.click("trigger");
   assert.equal(app.all("item").length, 4);
@@ -372,6 +374,336 @@ function follow(app, href, event = {}, blocked = "") {
   return prevented;
 }
 const wrap = link => "thunder://" + Buffer.from("AA" + link + "ZZ").toString("base64");
+
+// The real page scanner is serialized by Chromium in an isolated world.
+function scanLinks(hrefs) {
+  const anchors = hrefs.map(href => ({ tagName: "A", href, getClientRects: () => [{}], hasAttribute: () => false }));
+  return runInNewContext("(" + visibleMedia + ")(true)", {
+    URL, TextEncoder, TextDecoder, atob,
+    document: { baseURI: "https://example.org/", querySelectorAll: () => anchors },
+    getComputedStyle: () => ({ visibility: "visible" })
+  });
+}
+
+function pagedOverlay(links, hints = []) {
+  const app = page([]);
+  app.links = links;
+  app.views = [];
+  app.scanReply = view => {
+    app.views.push(view);
+    const anchors = app.links.map(href => ({
+      tagName: "A", href, getClientRects: () => [{}], hasAttribute: () => false
+    }));
+    const result = runInNewContext("(" + visibleMedia + ")(view, null, hints)", {
+      URL, TextEncoder, TextDecoder, atob, view: { ...view, automatic: app.intercept }, hints,
+      document: { baseURI: "https://example.org/", querySelectorAll: () => anchors },
+      getComputedStyle: () => ({ visibility: "visible" })
+    });
+    return { ok: true, ...structuredClone(result), intercept: app.intercept };
+  };
+  return app;
+}
+
+test("overlay filters before pagination, resets empty matches and sends only retained cross-page choices", async () => {
+  const links = Array.from({ length: 150 }, (_, i) =>
+    "https://files.example.org/" + (i === 120 ? "archive.iso" : i + ".zip"));
+  const app = pagedOverlay(links, [{ url: links[120], status: 200, mime: "", bytes: 1024 ** 2 }]);
+  await app.advance();
+  assert.equal(app.one("trigger").textContent, "资源 · 150");
+  app.click("trigger");
+  assert.equal(app.all("item").length, 20);
+  app.one("check").checked = true;
+  app.one("check").fire("change");
+  app.click("next");
+  await app.advance();
+  assert.equal(app.one("name").textContent, "20.zip");
+  app.one("search").value = "ISo";
+  app.one("search").fire("input");
+  await app.advance();
+  assert.equal(app.all("item").length, 1);
+  assert.equal(app.one("name").textContent, "archive.iso");
+  app.click("select");
+  app.one("size").value = "10";
+  app.one("size").fire("change");
+  await app.advance();
+  assert.equal(app.all("item").length, 0);
+  assert.equal(app.one("empty").hidden, false);
+  assert.match(app.one("summary").textContent, /已选 2/);
+  app.click("reset");
+  await app.advance();
+  assert.equal(app.one("search").value, "");
+  assert.equal(app.one("size").value, "all");
+  assert.equal(app.one("check").checked, true);
+  app.click("send");
+  await flush();
+  assert.deepEqual(app.sent, [{ op: "pf-overlay-send", links: [links[0], links[120]] }]);
+  assert.equal(app.one("send").disabled, true);
+  assert.equal(app.host.textContent, "");
+});
+
+test("overlay lists a movie once and uses the explicit DASH alternative after a fresh scan", async () => {
+  const links = ["movie-1080p.mp4", "movie.m3u8", "movie.mpd"].map(file => "https://cdn.example.org/" + file);
+  const app = pagedOverlay([...links, links[0] + "#t=4"]);
+  await app.advance();
+  app.click("trigger");
+  assert.equal(app.all("item").length, 1);
+  const menu = app.one("source");
+  const dash = menu.children.find(node => node.textContent.includes("DASH"));
+  assert(dash);
+  menu.value = dash.value;
+  menu.fire("change");
+  app.click("select");
+  app.message("pf-overlay-refresh");
+  await app.advance();
+  app.click("send");
+  await flush();
+  assert.deepEqual(app.sent[0].links, [links[2]]);
+  assert.match(app.one("result").textContent, /画质/);
+  app.click("select");
+  app.links = [links[0]];
+  app.message("pf-overlay-refresh");
+  await app.advance();
+  assert.equal(app.one("check").checked, false);
+  assert.equal(app.one("send").disabled, true);
+});
+
+test("overlay shows a missing volume without offering it, and verifies current selection on filter changes", async () => {
+  const links = ["kit.part01.rar", "kit.part03.rar", "readme.pdf"].map(file => "https://cdn.example.org/" + file);
+  const app = pagedOverlay(links);
+  await app.advance();
+  app.click("trigger");
+  assert.equal(app.all("item").length, 2);
+  assert.match(app.one("item").textContent, /缺.*02/);
+  app.click("download");
+  await flush();
+  assert.deepEqual(app.sent[0].links, links.slice(0, 2));
+  app.click("select");
+  app.links = [links[2]];
+  app.click("filter-file");
+  await app.advance();
+  assert.match(app.one("summary").textContent, /已选 1/);
+  app.click("send");
+  await flush();
+  assert.deepEqual(app.sent[1].links, [links[2]]);
+});
+
+test("overlay blocks oversized batches, reports scan clipping and clears all selections on navigation", async () => {
+  const app = pagedOverlay(Array.from({ length: 3001 }, (_, i) => "https://files.example.org/" + i + ".zip"));
+  await app.advance();
+  app.click("trigger");
+  assert.equal(app.one("limit").hidden, false);
+  for (let i = 0; i < 5; i++) {
+    app.click("select");
+    app.click("next");
+    await app.advance();
+  }
+  app.click("select");
+  assert.equal(app.one("check").checked, false);
+  assert.match(app.one("result").textContent, /100/);
+  app.window.location.pathname = "/new";
+  app.window.navigation.fire("currententrychange");
+  await app.advance();
+  app.click("trigger");
+  assert.equal(app.one("send").disabled, true);
+  assert.equal(app.one("name").textContent, "0.zip");
+  assert.deepEqual(app.sent, []);
+});
+
+test("filtering never grants or loses interception authority for previously validated protocol clicks", async () => {
+  const files = Array.from({ length: 24 }, (_, i) => "https://files.example.org/" + i + ".zip");
+  const app = pagedOverlay([...files, pair.url, pair.pairedEd2k]);
+  app.intercept = true;
+  await app.advance();
+  app.click("trigger");
+  app.one("search").value = "0.zip";
+  app.one("search").fire("input");
+  await app.advance();
+  assert.equal(follow(app, pair.pairedEd2k), true);
+  await flush();
+  assert.deepEqual(app.sent[0].links, [pair.pairedEd2k]);
+  app.links = files;
+  app.message("pf-overlay-refresh");
+  await app.advance();
+  assert.equal(follow(app, pair.pairedEd2k), false);
+  assert.equal(follow(app, files[0]), false);
+});
+
+test("an automatic refresh preserves an unsubmitted video option and warns about a vanished selection", async () => {
+  const links = ["film.mp4", "film.mpd"].map(name => "https://media.example.org/" + name);
+  const app = pagedOverlay(links);
+  await app.advance();
+  app.click("trigger");
+  const source = app.one("source");
+  source.value = source.children.find(c => /DASH/.test(c.textContent)).value;
+  source.fire("change");
+  const picked = app.one("source");
+  app.message("pf-overlay-refresh");
+  await app.advance();
+  assert.equal(app.one("source") === picked, true);
+  app.click("select");
+  app.links = [links[0]];
+  app.message("pf-overlay-refresh");
+  await app.advance();
+  assert.equal(app.one("send").disabled, true);
+  assert.match(app.one("result").textContent, /已移除.*1/);
+  assert.deepEqual(app.sent, []);
+});
+
+test("disappearing categories reset automatically and no stale click can reuse the old filter", async () => {
+  const links = ["film.mp4", "book.pdf"].map(name => "https://media.example.org/" + name);
+  const app = pagedOverlay(links);
+  await app.advance();
+  app.click("trigger");
+  app.click("filter-video");
+  await app.advance();
+  const stale = app.one("download");
+  app.links = [links[1]];
+  app.message("pf-overlay-refresh");
+  await app.advance();
+  assert.equal(app.one("filter-all").getAttribute("aria-pressed"), "true");
+  assert.equal(app.one("name").textContent, "book.pdf");
+  stale.fire("click");
+  assert.deepEqual(app.sent, []);
+});
+
+test("the overlay preserves the first page when the second would exceed 128 KiB", async () => {
+  const urls = Array.from({ length: 22 }, (_, i) => "https://files.example.org/" + "z".repeat(7300) + i + ".zip");
+  const app = pagedOverlay(urls);
+  await app.advance();
+  app.click("trigger");
+  app.click("select");
+  const count = app.all("item").length;
+  app.click("next");
+  await app.advance();
+  app.click("select");
+  assert.match(app.one("result").textContent, /128/);
+  assert.equal(app.one("check").checked, false);
+  app.click("send");
+  await flush();
+  assert.deepEqual(app.sent[0].links, urls.slice(0, count));
+});
+
+test("overlay stays inside the scrollable viewport at narrow sizes and after dragging", async () => {
+  const app = page();
+  await app.advance();
+  app.click("trigger");
+  const panel = app.one("panel");
+  for (const width of [1280, 360, 320, 290, 960]) {
+    app.window.innerWidth = width;
+    app.document.documentElement.clientWidth = width - 15;
+    app.window.fire("resize");
+    const fits = () => parseInt(panel.style.left) >= 8 &&
+      parseInt(panel.style.left) + panel.offsetWidth <= app.document.documentElement.clientWidth - 8;
+    assert(fits(), "panel clipped by scrollbar at " + width);
+    const handle = app.one("handle");
+    handle.fire("pointerdown", { clientX: 30, clientY: 60, pointerId: 7 });
+    handle.fire("pointermove", { clientX: 2000, clientY: 70, pointerId: 7 });
+    handle.fire("pointerup", { pointerId: 7 });
+    assert(fits(), "panel clipped after drag at " + width);
+  }
+});
+
+test("overlay shows the HLS resolution first, even if every child is called index.m3u8", async () => {
+  const url = "https://files.example.org/show/";
+  const links = ["master.m3u8", "720p/index.m3u8", "1080p/index.m3u8"].map(name => url + name);
+  const app = pagedOverlay(links);
+  await app.advance();
+  app.click("trigger");
+  const select = app.one("source");
+  assert.match(select.children[1].textContent, /^720p.*HLS/);
+  assert.match(select.children[2].textContent, /^1080p.*HLS/);
+  select.value = select.children[2].value;
+  select.fire("change");
+  assert.match(app.one("details").textContent, /1080p/);
+  app.click("download");
+  await flush();
+  assert.deepEqual(app.sent[0].links, [links[2]]);
+});
+
+test("searching another category dismisses the previous media confirmation instead of covering file results", async () => {
+  const app = pagedOverlay(["concert/master.m3u8", "kit.7z.001", "kit.7z.003"].map(name => "https://files.example.org/" + name));
+  await app.advance();
+  app.click("trigger");
+  app.click("download");
+  await flush();
+  assert.equal(app.one("feedback").hidden, false);
+  app.click("filter-file");
+  await app.advance();
+  assert.equal(app.one("feedback").hidden, true);
+  assert.match(app.one("details").textContent, /缺 002/);
+});
+
+test("overlay names prioritize the file path before any public filename selector", async () => {
+  const paths = ["get?FILENAME=report.pdf&id=834712", "get?file=video.mp4", "get?download=lecture.epub",
+    "setup.exe?filename=release-notes.pdf", "get?file=first.zip&filename=second.pdf"];
+  const app = page(scanLinks(paths.map(path => "https://example.org/" + path)));
+  await app.advance();
+  app.click("trigger");
+  const names = app.all("name").map(node => node.textContent);
+  assert.deepEqual(names.slice(0, 4), ["report.pdf", "video.mp4", "lecture.epub", "setup.exe"]);
+  assert.doesNotMatch(app.one("panel").textContent, /release-notes|first\.zip|second\.pdf|834712|FILENAME/);
+  assert.equal(app.host.textContent, "");
+});
+
+test("paired Thunder anchors retain the exact wrapped target without authorizing the other transport", async () => {
+  for (const [primary, secondary] of [[false, true], [true, false], [true, true], [false, false]]) {
+    const links = [primary ? wrap(pair.url) : pair.url, secondary ? wrap(pair.pairedEd2k) : pair.pairedEd2k];
+    const entries = scanLinks(links);
+    assert.equal(entries.length, 1);
+    const app = page(entries);
+    app.intercept = true;
+    await app.advance();
+    for (const [index, target] of [pair.url, pair.pairedEd2k].entries()) {
+      if (!links[index].startsWith("thunder:")) assert.equal(follow(app, wrap(target)), false);
+      assert.equal(follow(app, links[index]), true, links[index]);
+      await flush();
+      assert.deepEqual(app.sent.at(-1), { op: "pf-overlay-send", links: [target], intercepted: true });
+    }
+    assert.equal(app.sent.length, 2);
+    assert.equal(follow(app, wrap(pair.pairedEd2k.replace("archive.iso", "changed.iso"))), false);
+  }
+});
+
+test("a rescan discards obsolete Thunder flags and recovers the exact paired wrapper on failure", async () => {
+  const primary = wrap(pair.url);
+  const secondary = wrap(pair.pairedEd2k);
+  const app = page(scanLinks([primary, pair.pairedEd2k]));
+  app.intercept = true;
+  await app.advance();
+  app.rows = scanLinks([pair.url, secondary]);
+  app.message("pf-overlay-refresh");
+  await app.advance();
+  assert.equal(follow(app, primary), false);
+  app.sendReply = () => ({ ok: false });
+  assert.equal(follow(app, secondary), true);
+  await flush();
+  assert.deepEqual(app.sent, [{ op: "pf-overlay-send", links: [pair.pairedEd2k], intercepted: true }]);
+  app.click("restore");
+  assert.deepEqual(app.restored, [secondary]);
+});
+
+test("magnet and wrapped anchors normalize only URL fragments and preserve exact fallback links", async () => {
+  for (const [raw, target] of [[pair.url + "#go", pair.url], [wrap(audio.url + "#go"), audio.url],
+    [wrap(pair.url + "#section"), pair.url]]) {
+    const app = page(scanLinks([raw]));
+    app.intercept = true;
+    app.sendReply = () => ({ ok: false });
+    await app.advance();
+    assert.equal(follow(app, raw), true, raw);
+    await flush();
+    assert.deepEqual(app.sent, [{ op: "pf-overlay-send", links: [target], intercepted: true }]);
+    app.click("restore");
+    assert.deepEqual(app.restored, [raw]);
+  }
+  const app = page(scanLinks([pair.url, wrap(audio.url), pair.pairedEd2k]));
+  app.intercept = true;
+  await app.advance();
+  for (const raw of [pair.url + "&tr=https://test.invalid/announce#go", pair.pairedEd2k + "#go",
+    wrap(audio.url + "?id=other#go"), wrap(audio.url.replace("https://", "https://name@") + "#go")]) {
+    assert.equal(follow(app, raw), false, raw);
+  }
+  assert.deepEqual(app.sent, []);
+});
 
 test("interception requires automatic mode, a recent eligible anchor and a trusted primary click", async () => {
   const app = page();

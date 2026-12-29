@@ -262,12 +262,10 @@ impl Desktop {
                     .px(px(24.))
                     .gap(px(13.))
                     .child(
-                        div()
+                        filename::label("verify-name", &edit.name)
                             .w_full()
-                            .truncate()
                             .text_size(px(15.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(edit.name.clone()),
+                            .font_weight(FontWeight::MEDIUM),
                     )
                     .child(edit.result_view(cx))
                     .child(

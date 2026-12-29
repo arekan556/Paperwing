@@ -22,7 +22,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = pathlib.Path(__file__).resolve().parent
-ARTIFACTS=pathlib.Path(tempfile.mkdtemp(prefix="peregrine-ui-"))
+ARTIFACTS=pathlib.Path(tempfile.mkdtemp(prefix="paperwing-ui-"))
 U = c.WinDLL("user32", use_last_error=True)
 U.SetThreadDpiAwarenessContext(c.c_void_p(-4))
 U.PostMessageW.argtypes = w.HWND, w.UINT, w.WPARAM, w.LPARAM
@@ -31,6 +31,10 @@ SEG = bytes((i * 139 + i // 297) & 255 for i in range(65536))
 SIZE = 20 * 1024 ** 2 + 233
 TINY = 4099
 READS = []
+# Only armed during the pause/restart scenario. A fast loopback transfer
+# can otherwise finish between the progress snapshot and the Pause event.
+_finish_body = threading.Event()
+_finish_body.set()
 NAME = "断点续传测试.bin"
 TAB_Y = {"all": 164, "downloading": 210, "finished": 259, "trash": 305}
 ROW_OFFSETS = {"primary": 190, "folder": 154, "copy": 118, "details": 82, "delete": 46,
@@ -55,6 +59,8 @@ class Server(BaseHTTPRequestHandler):
         try:
             while a<=b:
                 data=SEG[a%len(SEG):][:b-a+1]
+                if extent==SIZE and a+len(data)==SIZE and not _finish_body.wait(20):
+                    raise TimeoutError("test did not release the end of the response")
                 self.wfile.write(data)
                 a+=len(data)
         except (ConnectionError, BrokenPipeError, OSError):
@@ -76,7 +82,7 @@ def app_window(pid):
         if proc.value==pid and U.IsWindowVisible(h):
             name=c.create_unicode_buffer(260)
             U.GetWindowTextW(h,name,260)
-            if name.value=="Peregrine Falcon":
+            if name.value=="Paperwing":
                 result.append(h)
         return True
     U.EnumWindows(on_window,0)
@@ -197,15 +203,19 @@ class Client:
         self.start(origin+"/test.bin",origin+"/tiny.txt")
         mid=self.w/2; cy=self.hgt/2
         self.snap("desktop-add")
-        self.click(mid+181,cy+188)
-        self.wait(NAME,'active')
-        self.wait("本地校验.txt","complete")
-        # The default All view also contains the tiny, completed file.
-        self.tab("downloading")
-        time.sleep(2.95)
-        self.snap("desktop-active")
-        self.row_click("primary")
-        self.wait(NAME,"paused")
+        _finish_body.clear()
+        try:
+            self.click(mid+181,cy+188)
+            self.wait(NAME,'active')
+            self.wait("本地校验.txt","complete")
+            # Pause with a real checkpoint, before the server sends the last bytes.
+            self.tab("downloading")
+            time.sleep(2.95)
+            self.snap("desktop-active")
+            self.row_click("primary")
+            self.wait(NAME,"paused")
+        finally:
+            _finish_body.set()
         self.snap("desktop-paused")
         self.close()
         before=len(READS)

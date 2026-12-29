@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
+import { readFile } from "node:fs/promises";
 import { HOST, visibleMedia } from "../extension/common.js";
 import { parseRules } from "../extension/capture.js";
 import { hasOverlay, observePages, signal, toggleOverlay } from "../extension/observer.js";
@@ -281,7 +282,7 @@ test("non-public requests, private paths, nested selectors and media fragments n
     "file:///C:/private.zip", "http://127.1/file.mp4", "http://user:password@cdn.example.org/file.mp4",
     cdn + "a".repeat(4096) + ".zip",
     ...["private/one.zip", "%74oken/abc/app.zip", "sessionid/secret/movie.mp4", "license/movie.mp4",
-      "keys/abc.key", "master.mpd", "part.ts", "stream.m4s", "song.mp3?token=hidden",
+      "keys/abc.key", "license/master.mpd", "part.ts", "stream.m4s", "song.mp3?token=hidden",
       "song.mp3?X-Amz-Signature=hidden", "song.mp3?id=abc%40example.org", "song.mp3?redirect=hidden",
       "song.mp3?id=https%3A%2F%2Fexample.org", "song.mp3?id=1%3Bsig%3Dx"].map(path => cdn + path)
   ]) assert.equal(signal(response(url, {}, { "Content-Type": "video/mp4" })), undefined, url);
@@ -472,6 +473,23 @@ test("magnet and eD2k alternatives share one row but only the selected, still-pr
   assert.deepEqual(b.native.map(call => call.message), [{ links: [ed2k] }, { links: [magnet] }]);
 });
 
+test("a paired wrapped click forwards just its original eD2k target and expires on source replacement", async t => {
+  const b = browser(t);
+  b.local.automatic = true;
+  b.granted.add("downloads");
+  const wrap = link => "thunder://" + Buffer.from("AA" + link + "ZZ").toString("base64");
+  b.nodes = [anchor(magnet + "#item"), anchor(wrap(ed2k))];
+  await b.start();
+  const { rows } = await b.request();
+  assert.deepEqual(rows, [
+    { url: magnet, kind: "file", name: "archive.iso", bytes: 12345, pairedEd2k: ed2k, pairedThunder: true }
+  ]);
+  assert.deepEqual(await b.request(send([ed2k], true)), { ok: true, count: 1 });
+  b.nodes[1] = anchor(wrap(ed2k.replace("cd".repeat(16), "ab".repeat(16))));
+  assert.deepEqual(await b.request(send([ed2k], true)), inactive);
+  assert.deepEqual(b.native, [{ host: HOST, message: { links: [ed2k] } }]);
+});
+
 test("intercepted clicks require both switches at send time, while manual selection remains available", async t => {
   const b = browser(t);
   b.nodes = [anchor(magnet)];
@@ -654,4 +672,179 @@ test("a failed registration stays inactive until the next successful reconciliat
   await b.api.runtime.onInstalled.emit();
   assert.equal(b.scripts.size, 1);
   assert.equal((await b.request()).ok, true);
+});
+
+test("paged scans filter before returning rows and verify off-page selections against the same document", async t => {
+  const b = browser(t);
+  await b.start();
+  const names = Array.from({ length: 150 }, (_, i) => cdn + (i === 120 ? "archive.iso" : i + ".zip"));
+  const selected = [names[2], names[120]];
+  b.nodes = names.map(anchor);
+  const first = await b.request({ ...scan, view: {} });
+  assert.equal(first.total, 150);
+  assert.equal(first.rows.length, 20);
+  assert.equal(first.documentId, "doc-a");
+  assert.equal(b.badges.at(-1).text, "150");
+  const filtered = await b.request({ ...popupRows, documentId: first.documentId, view: {
+    query: "iso", selected, kind: "file", size: "unknown"
+  } }, popup);
+  assert.deepEqual(filtered.rows.map(row => row.url), [names[120]]);
+  assert.deepEqual(filtered.kept, [0, 1]);
+  assert.equal(b.badges.at(-1).text, "150");
+  assert.deepEqual(await b.request(send(selected)), { ok: true, count: 2 });
+  b.nodes[120].hidden = true;
+  assert.deepEqual(await b.request(send(selected)), inactive);
+  b.documentId = "doc-b";
+  assert.deepEqual(await b.request({ ...popupRows, documentId: first.documentId, view: {} }, popup), inactive);
+  assert.deepEqual(b.native.map(call => call.message), [{ links: selected }]);
+});
+
+test("a filtered view cannot override exclusions or use automatic mode to intercept a plain HTTPS anchor", async t => {
+  const b = browser(t);
+  b.local.automatic = true;
+  b.local.rules = parseRules("zip", "blocked.example.org", 0);
+  b.granted.add("downloads");
+  const blocked = "https://blocked.example.org/film.mpd";
+  b.nodes = [anchor(blocked), anchor(file)];
+  await b.start();
+  const result = await b.request({ ...scan, view: { excluded: [], selected: [blocked], query: "DASH" } });
+  assert.equal(result.total, 1);
+  assert.equal(result.rows.length, 0);
+  assert.deepEqual(result.kept, []);
+  assert.deepEqual(await b.request(send([file], true)), inactive);
+  assert.deepEqual(await b.request(send([blocked])), inactive);
+  assert.deepEqual(b.native, []);
+});
+
+test("bulk dispatch validates the URL count, uniqueness and encoded payload before another injection", async t => {
+  const b = browser(t);
+  await b.start();
+  const large = Array.from({ length: 20 }, (_, i) => cdn + "z".repeat(7100) + i + ".zip");
+  b.nodes = [anchor(file), ...large.map(anchor)];
+  for (const links of [large, [file, file], Array(101).fill(file), ["file:///secret"]]) {
+    assert.deepEqual(await b.request(send(links)), inactive);
+  }
+  assert.deepEqual(b.native, []);
+  assert.equal(b.scans.length, 0);
+});
+
+test("a filtered popup cannot verify a selection after the page or optional access changes", async t => {
+  const b = browser(t);
+  await b.start();
+  b.nodes = [anchor(file)];
+  const initial = await b.request({ ...popupRows, view: {} }, popup);
+  const verify = { ...popupRows, documentId: initial.documentId, view: { selected: [file], verify: true } };
+  assert.deepEqual((await b.request(verify, popup)).kept, [0]);
+  b.nodes = [];
+  assert.deepEqual((await b.request(verify, popup)).kept, []);
+  b.granted.delete("webRequest");
+  assert.deepEqual(await b.request(verify, popup), inactive);
+  assert.deepEqual(b.native, []);
+});
+
+test("only an enabled overlay receives a bounded set of protocol targets across filters", async t => {
+  const b = browser(t);
+  b.local.automatic = true;
+  b.granted.add("downloads");
+  b.nodes = [anchor(file), anchor(magnet), anchor(ed2k)];
+  await b.start();
+  const view = { query: "zip" };
+  const result = await b.request({ ...scan, view });
+  assert.deepEqual(result.anchors, [{ url: magnet, pairedEd2k: ed2k }]);
+  assert.equal((await b.request({ ...popupRows, view }, popup)).anchors, undefined);
+  b.granted.delete("downloads");
+  assert.equal((await b.request({ ...scan, view })).anchors, undefined);
+});
+
+test("a revoked grant during popup verification cannot authorize the old selection", async t => {
+  const b = browser(t);
+  await b.start();
+  b.nodes = [anchor(file)];
+  const inject = b.api.scripting.executeScript;
+  b.api.scripting.executeScript = async call => {
+    const response = await inject(call);
+    b.granted.delete("webRequest");
+    return response;
+  };
+  assert.deepEqual(await b.request({ ...popupRows, documentId: "doc-a",
+    view: { selected: [file], verify: true } }, popup), inactive);
+});
+
+// Exercise the popup, worker and serialized scanner together. Only the
+// browser-owned DOM, native port and permission store are substituted.
+async function openPopup(t, b) {
+  class Element {
+    value = "";
+    disabled = false;
+    listeners = {};
+    children = [];
+    addEventListener(type, fn) { this.listeners[type] = fn; }
+    setAttribute(name, value) { this[name] = value; }
+    append(...children) { this.children.push(...children); }
+    replaceChildren(...children) { this.children = children; }
+    focus() {}
+    click() { if (!this.disabled) return this.listeners.click(); }
+  }
+  const html = await readFile(new URL("../extension/popup.html", import.meta.url), "utf8");
+  const nodes = Object.fromEntries([...html.matchAll(/ id="([^"]+)"/g)].map(([, id]) => [id, new Element()]));
+  nodes.preferences.hidden = nodes.picker.hidden = true;
+  const native = b.api.runtime.sendNativeMessage;
+  b.api.runtime.getManifest = () => ({ version: "1.0.0" });
+  b.api.runtime.sendNativeMessage = (host, msg) => msg.op === "ping" ?
+    { ok: true, version: "1.0.0", features: ["draft"] } : native(host, msg);
+  globalThis.chrome = b.api;
+  globalThis.document = { getElementById: id => nodes[id], createElement: () => new Element(), addEventListener() {} };
+  t.after(() => { delete globalThis.chrome; delete globalThis.document; });
+  await import("../extension/popup.js?observed=" + encodeURIComponent(t.name));
+  await new Promise(resolve => setImmediate(resolve));
+  return nodes;
+}
+
+test("the observed popup carries one anchor and a later response-only manifest through the real worker", async t => {
+  const b = browser(t);
+  await b.start();
+  const dash = cdn + "concert/master.mpd";
+  b.nodes = Array.from({ length: 121 }, (_, i) => anchor(cdn + i + ".zip"));
+  await b.completed(dash, {}, { "Content-Type": "application/dash+xml", "Set-Cookie": "do-not-collect" });
+  const nodes = await openPopup(t, b);
+  assert.equal(nodes.results.children.length, 20);
+  await nodes.results.children[2].children[0].click();
+  await nodes["kind-video"].click();
+  assert.equal(nodes.results.children.length, 1);
+  await nodes["select-visible"].click();
+  await nodes.send.click();
+  assert.deepEqual(b.native, [{ host: HOST, message: { links: [cdn + "2.zip", dash] } }]);
+  assert.deepEqual(b.writes, []);
+  assert.doesNotMatch(JSON.stringify(b.scans), /do-not-collect/);
+});
+
+test("the observed popup cannot fall through to direct scanning after permission revocation", async t => {
+  const b = browser(t);
+  await b.start();
+  b.nodes = [anchor(file)];
+  const nodes = await openPopup(t, b);
+  await nodes["select-visible"].click();
+  const count = b.scans.length;
+  await b.api.permissions.remove(access);
+  await nodes.send.click();
+  assert.equal(b.scans.length, count);
+  assert.equal(nodes.status.className, "error");
+  assert.equal(b.native.length, 0);
+});
+
+test("a lost grant after the worker replied still stops native delivery by the popup", async t => {
+  const b = browser(t);
+  await b.start();
+  b.nodes = [anchor(file)];
+  const nodes = await openPopup(t, b);
+  await nodes["select-visible"].click();
+  const request = b.api.runtime.sendMessage;
+  b.api.runtime.sendMessage = async message => {
+    const reply = await request(message);
+    if (message.view?.verify) b.granted.delete("webRequest");
+    return reply;
+  };
+  await nodes.send.click();
+  assert.equal(b.native.length, 0);
+  assert.equal(nodes.status.className, "error");
 });

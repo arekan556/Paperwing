@@ -1,4 +1,4 @@
-//! Window-local backdrop blur for Peregrine Falcon. The renderer owns this
+//! Window-local backdrop blur for Paperwing. The renderer owns this
 //! object and recreates it with its D3D device. No swap-chain buffer is retained.
 use super::*;
 use ::windows::{
@@ -129,6 +129,49 @@ impl Params {
         }
         params
     }
+
+    // The shaders sample in absolute SV_POSITION pixels. Restrict rasterization
+    // to the visible panel, keeping the original textures and their UV scales.
+    fn viewports(
+        &self,
+        full: D3D11_VIEWPORT,
+        small: D3D11_VIEWPORT,
+    ) -> Option<[D3D11_VIEWPORT; 2]> {
+        let [x, y, rx, ry] = self.region;
+        let [l, t, r, b] = self.clip_box;
+        // Include the half-pixel coverage ramp before clipping.
+        let left = (x - rx - 0.5).max(l).floor().max(0.);
+        let top = (y - ry - 0.5).max(t).floor().max(0.);
+        let right = (x + rx + 0.5).min(r).ceil().min(full.Width);
+        let bottom = (y + ry + 0.5).min(b).ceil().min(full.Height);
+        if left >= right || top >= bottom {
+            return None;
+        }
+        let panel = D3D11_VIEWPORT {
+            TopLeftX: left,
+            TopLeftY: top,
+            Width: right - left,
+            Height: bottom - top,
+            ..full
+        };
+        // A pair covers two texels. Include both neighbors of the final
+        // bilinear sample and account for ceil-divided odd texture sizes.
+        let guard = 2. * self.kernel[1] + 2.;
+        let sx = small.Width / full.Width;
+        let sy = small.Height / full.Height;
+        let x0 = ((left * sx).floor() - guard).max(0.);
+        let y0 = ((top * sy).floor() - guard).max(0.);
+        let x1 = ((right * sx).ceil() + guard).min(small.Width);
+        let y1 = ((bottom * sy).ceil() + guard).min(small.Height);
+        let reduced = D3D11_VIEWPORT {
+            TopLeftX: x0,
+            TopLeftY: y0,
+            Width: x1 - x0,
+            Height: y1 - y0,
+            ..small
+        };
+        Some([reduced, panel])
+    }
 }
 
 fn compile<T>(
@@ -250,7 +293,11 @@ impl Gaussian {
         let params = self.params[0]
             .as_ref()
             .context("Missing Gaussian constant buffer")?;
-        update_buffer(ctx, params, &[Params::new(t, quad, sigma, alpha)])?;
+        let values = Params::new(t, quad, sigma, alpha);
+        let Some([reduced, panel]) = values.viewports(resources.viewport[0], t.viewport[0]) else {
+            return Ok(());
+        };
+        update_buffer(ctx, params, &[values])?;
 
         // All fallible work precedes the first pipeline mutation. Each
         // intermediate texture is unbound as input before it becomes an RTV.
@@ -262,7 +309,7 @@ impl Gaussian {
             ctx.VSSetShader(&self.vertex, None);
             ctx.PSSetConstantBuffers(1, Some(&self.params));
             ctx.PSSetSamplers(1, Some(&self.sampler));
-            ctx.RSSetViewports(Some(&t.viewport));
+            ctx.RSSetViewports(Some(&[reduced]));
             for (shader, input, output) in [
                 (&self.reduce, &t.snapshot_view, &t.ping.write),
                 (&self.horizontal, &t.ping.read, &t.pong.write),
@@ -275,11 +322,12 @@ impl Gaussian {
                 ctx.PSSetShaderResources(2, Some(&[None]));
             }
             ctx.OMSetRenderTargets(Some(&resources.render_target_view), None);
-            ctx.RSSetViewports(Some(&resources.viewport));
+            ctx.RSSetViewports(Some(&[panel]));
             ctx.PSSetShader(&self.composite, None);
             ctx.PSSetShaderResources(2, Some(&t.ping.read));
             ctx.PSSetShaderResources(3, Some(&t.snapshot_view));
             ctx.Draw(3, 0);
+            ctx.RSSetViewports(Some(&resources.viewport));
             ctx.PSSetShaderResources(2, Some(&[None, None]));
             ctx.PSSetConstantBuffers(1, Some(&[None]));
             ctx.PSSetSamplers(1, Some(&[None]));

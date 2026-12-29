@@ -10,8 +10,15 @@ use progress::Progress;
 pub(super) use progress::percentage;
 use std::time::Instant;
 
+const SELECTION_END: u32 = 0xaec5ff79;
+
 impl Desktop {
-    pub(super) fn task_rows(&self, visible: Vec<usize>, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn task_rows(
+        &self,
+        visible: std::rc::Rc<[usize]>,
+        page: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let items = uniform_list(
             "transfers",
             visible.len(),
@@ -19,7 +26,11 @@ impl Desktop {
                 let animate = !this.modal() && this.motion_enabled(window);
                 range
                     .filter_map(|index| this.store.tasks().get(*visible.get(index)?))
-                    .map(|task| this.task_row(task, animate, cx))
+                    .enumerate()
+                    .map(|(index, task)| {
+                        let (y, opacity) = motion::row_entry(page, index);
+                        this.task_row(task, animate, cx).top(px(y)).opacity(opacity)
+                    })
                     .collect()
             }),
         )
@@ -60,7 +71,7 @@ impl Desktop {
                     .left(px(20.))
                     .right(px(12.))
                     .h(px(1.))
-                    .bg(rgba(0x638bb026)),
+                    .bg(rgba(0x6688b81d)),
             )
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 let keys = event.modifiers();
@@ -95,8 +106,7 @@ impl Desktop {
                                 d.border_color(rgb(if selected { BLUE } else { 0x8eb5f2 }))
                             })
                             .when(selected, |d| {
-                                d.bg(gradient(155., 0x3794ff, 0x1261ef))
-                                    .child(icon("check", 13., WHITE))
+                                d.bg(glass::accent()).child(icon("check", 13., WHITE))
                             }),
                     )
                     .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
@@ -114,6 +124,7 @@ impl Desktop {
             .child(file_tile(task.category(), compact))
             .child(summary(
                 task,
+                self.rates.reading(&task.gid),
                 compact,
                 animate,
                 self.clock.clone(),
@@ -162,27 +173,22 @@ fn row_highlight(selected: bool, animate: bool, clock: FrameClock) -> impl IntoE
                 pane.size.width -= px(10.);
                 let radius = px(14.);
                 let edge = px(1. / window.scale_factor());
-                let wash = glass::tint(154., 0xdaf3ffc8, 0xafd4ffb5).opacity(alpha);
+                let wash = glass::tint(146., 0xcbe6ffad, SELECTION_END).opacity(alpha);
                 window.paint_quad(
                     fill(pane, wash)
                         .corner_radii(radius)
                         .border_widths(edge)
                         .border_color(Rgba {
-                            a: 0.24 * alpha,
-                            ..rgb(0x5594df)
+                            a: 0.18 * alpha,
+                            ..rgb(BLUE)
                         }),
                 );
                 window.paint_quad(
                     fill(
                         pane.inset(edge),
-                        glass::tint(174., 0xffffff50, 0xffffff00).opacity(alpha),
+                        glass::tint(180., 0xffffff63, 0xffffff00).opacity(alpha),
                     )
-                    .corner_radii(radius - edge)
-                    .border_widths(edge)
-                    .border_color(Rgba {
-                        a: 0.78 * alpha,
-                        ..rgb(WHITE)
-                    }),
+                    .corner_radii(radius - edge),
                 );
             }
         },
@@ -205,10 +211,8 @@ fn file_tile(category: Category, compact: bool) -> Div {
         .justify_center()
         .size(px(if compact { 34. } else { 46. }))
         .rounded(px(if compact { 9. } else { 12. }))
-        .border_1()
-        .border_color(rgba(0xffffffca))
-        .bg(glass::tint(150., 0xffffffce, tint))
-        .shadow(vec![elevation(0x294c801a, 2., 6., -1.)])
+        .bg(glass::tint(154., 0xffffffb8, tint))
+        .shadow(vec![elevation(0x294c8013, 2., 5., -1.)])
         .child(
             artwork(name)
                 .w(px(if compact { 22. } else { 30. }))
@@ -244,16 +248,16 @@ impl Desktop {
             .flex_shrink_0()
             .relative()
             .h(px(if compact { 28. } else { 32. }))
-            .px(px(3.))
-            .rounded_full()
-            .bg(glass::tint(165., 0xffffffac, 0xeef6ff85))
-            .border_1()
-            .border_color(rgba(0xa7bfd878))
-            .shadow(vec![elevation(0x1133760d, 1., 4., 0.)])
-            .group_hover("transfer", |d| {
-                d.bg(glass::tint(150., 0xfffffff5, 0xe3f1ffb0))
-                    .border_color(rgba(0x95b6de80))
-            })
+            // Preserve the original four-pixel inset and all hit targets.
+            .px(px(4.))
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .w(px(1.))
+                    .h(px(if compact { 13. } else { 16. }))
+                    .bg(rgba(0x526e9c36)),
+            )
             .children(actions(self.list.tab, task.status).map(|action| {
                 action_button(
                     task.gid.clone(),
@@ -285,7 +289,7 @@ fn action_button(
         RowAction::ChangeSource => ("link", "更换链接", BLUE),
         RowAction::Restore => ("undo", "还原记录", BLUE),
         RowAction::Details => ("info", "任务详情", GRAY),
-        RowAction::Delete if tab == Tab::Trash => ("trash", "永久删除记录", RED),
+        RowAction::Delete if tab == Tab::Trash => ("trash", "永久删除…", RED),
         RowAction::Delete => ("trash", "移至回收站", RED),
     };
     row()
@@ -293,26 +297,39 @@ fn action_button(
         .justify_center()
         .w(px(36.))
         .h(px(if compact { 24. } else { 28. }))
-        .rounded_full()
+        .rounded(px(8.))
+        .border_1()
+        .border_color(rgba(0x00000000))
         .tab_index(0)
         .cursor_pointer()
         .hover(|d| {
             d.bg(if color == RED {
-                glass::tint(155., 0xfff6f7f5, 0xffd7def0)
+                glass::tint(155., 0xfff8f9ef, 0xffdae3cf)
             } else {
-                glass::tint(155., 0xfffffff5, 0xb0dbfff0)
+                glass::tint(155., 0xffffffec, 0xd4e6ffc9)
             })
         })
         .active(|d| d.bg(rgb(if color == RED { 0xffdbe0 } else { 0xd0e4ff })))
-        .focus(|d| d.bg(rgb(0xdfeeff)))
+        .focus(|d| {
+            d.bg(rgba(0xffffffb0))
+                .border_color(rgb(if color == RED { RED } else { BLUE }))
+        })
         .when(show_tips, |d| {
             d.tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
         })
-        .child(icon(name, if compact { 15. } else { 17. }, color))
+        .child(icon(name, if compact { 15. } else { 17. }, color).text_color(glyph_color(color)))
         .on_click(cx.listener(move |this, _, window, cx| {
             cx.stop_propagation();
             this.row_action(&gid, action, window, cx);
         }))
+}
+
+fn glyph_color(color: u32) -> Rgba {
+    // The action strip has no opaque background to lift its thin strokes.
+    rgb(color).blend(Rgba {
+        a: if color == GREEN { 0.30 } else { 0.15 },
+        ..rgb(INK)
+    })
 }
 
 // Preserve the accent on icons and bars, but deepen 12px text enough to
@@ -320,51 +337,69 @@ fn action_button(
 fn caption_color(color: u32) -> Rgba {
     rgb(color).blend(Rgba {
         a: match color {
-            GREEN => 0.47,
-            GRAY => 0.38,
-            _ => 0.32,
+            GREEN => 0.55,
+            GRAY => 0.45,
+            _ => 0.40,
         },
         ..rgb(INK)
     })
 }
 
-fn summary(task: &Task, compact: bool, animate: bool, clock: FrameClock, controls: Div) -> Div {
-    let (glyph, color, tint) = match task.status {
-        Status::Active => ("arrow-down", BLUE, 0xeaf3ff),
-        Status::Waiting => ("clock", GRAY, 0xf0f4f9),
-        Status::Paused => ("pause", GRAY, 0xf0f4f9),
-        Status::Error => ("alert", RED, 0xffeef1),
-        Status::Removed => ("trash", GRAY, 0xf0f4f9),
-        Status::Complete => ("check-circle", GREEN, 0xe6f8f2),
-        Status::Seeding => ("arrow-up", GREEN, 0xe6f8f2),
+fn transfer_notes(task: &Task, reading: rates::Reading) -> (Option<String>, Option<u64>) {
+    // Rates publish once per second. The task can change state in between.
+    let eta = reading
+        .seconds
+        .filter(|_| task.status == Status::Active && task.done < task.total);
+    (task.peer_status(reading.download), eta)
+}
+
+fn summary(
+    task: &Task,
+    reading: rates::Reading,
+    compact: bool,
+    animate: bool,
+    clock: FrameClock,
+    controls: Div,
+) -> Div {
+    let (color, tint) = match task.status {
+        Status::Active => (BLUE, 0xdbe9ff),
+        Status::Waiting | Status::Paused | Status::Removed => (GRAY, 0xe6ecf6),
+        Status::Error => (RED, 0xffe2ea),
+        Status::Complete | Status::Seeding => (GREEN, 0xd8f6ec),
     };
     let label = caption_color(color);
     let has_progress = !task.status.is_finished() && task.status != Status::Removed;
     let title = row()
-        .gap(px(16.))
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
+        .gap(px(12.))
         .child(
-            div()
+            filename::label("task-name", &task.name)
                 .flex_1()
-                .min_w_0()
-                .truncate()
                 .text_size(px(if compact { 13. } else { 14. }))
                 .text_color(rgb(INK))
-                .font_weight(FontWeight::MEDIUM)
-                .child(task.name.clone()),
+                .font_weight(FontWeight::MEDIUM),
         )
         .when(
             matches!(task.status, Status::Active | Status::Seeding),
             |d| {
                 let speed = if task.status == Status::Active {
-                    task.speed
+                    reading.download
                 } else {
-                    task.upload
+                    reading.upload
                 };
                 d.child(
                     div()
                         .flex_shrink_0()
+                        // Reserve the whole rate, including a unit change,
+                        // so a new sample never reflows a long filename.
+                        .min_w(px(88.))
+                        .whitespace_nowrap()
+                        .text_right()
+                        .text_size(px(if compact { 12. } else { 13. }))
                         .text_color(label)
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(FontWeight::SEMIBOLD)
                         .child(rate(speed)),
                 )
             },
@@ -375,13 +410,12 @@ fn summary(task: &Task, compact: bool, animate: bool, clock: FrameClock, control
                 .gap(px(4.))
                 .h(px(if compact { 18. } else { 21. }))
                 .px(px(7.))
-                .rounded_full()
+                .rounded(px(6.))
                 .text_color(label)
-                .bg(glass::tint(157., 0xffffffae, (tint << 8) | 0xe0))
-                .child(icon(glyph, 13., color))
+                .bg(glass::tint(155., 0xffffff94, (tint << 8) | 0xce))
                 .child(task.status.label()),
         );
-    let mut info = row().min_w_0().flex_1().gap(px(10.));
+    let mut info = row().min_w_0().flex_1().overflow_hidden().gap(px(8.));
     if has_progress {
         let size = if task.total == 0 {
             format!("已下载 {}", bytes(task.done))
@@ -389,42 +423,33 @@ fn summary(task: &Task, compact: bool, animate: bool, clock: FrameClock, control
             info = info.child(
                 div()
                     .flex_shrink_0()
-                    .font_weight(FontWeight::MEDIUM)
+                    .min_w(px(45.))
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(label)
                     .child(percentage(task.progress(), task.done, task.total)),
             );
             format!("{} / {}", bytes(task.done), bytes(task.total))
         };
-        info = info
-            .child(div().flex_shrink_0().child(size))
-            .child(div().flex_1());
-        if task.status == Status::Error {
+        info = info.child(div().flex_shrink_0().child(size));
+        let (report, eta) = transfer_notes(task, reading);
+        // Keep a separate right-aligned slot for the ETA. Only the variable
+        // length peer/error message should give up space in a narrow window.
+        let note = div().min_w_0().flex_1().truncate().text_right();
+        info = info.child(if task.status == Status::Error {
+            note.text_color(label)
+                .child(panels::error_summary(&task.error))
+        } else if let Some(text) = report {
+            note.text_color(rgb(0x405d88)).child(text)
+        } else {
+            note
+        });
+        if let Some(seconds) = eta {
             info = info.child(
                 div()
-                    .min_w_0()
+                    .min_w(px(78.))
                     .truncate()
-                    .text_color(label)
-                    .child(panels::error_summary(&task.error)),
-            );
-        } else if let Some(status) = task.peer_status() {
-            let text = if task.speed > 0 && task.done < task.total {
-                format!("{status}  ·  剩余 {}", task.eta())
-            } else {
-                status
-            };
-            info = info.child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(rgb(0x486992))
-                    .child(text),
-            );
-        } else if task.status == Status::Active && task.speed > 0 && task.done < task.total {
-            info = info.child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .child(format!("剩余 {}", task.eta())),
+                    .text_right()
+                    .child(format!("剩余 {}", format_eta(seconds))),
             );
         }
     } else {
@@ -441,6 +466,7 @@ fn summary(task: &Task, compact: bool, animate: bool, clock: FrameClock, control
     col()
         .min_w_0()
         .flex_1()
+        .overflow_hidden()
         .text_size(px(12.))
         .text_color(caption_color(GRAY))
         .line_height(px(18.))
@@ -466,8 +492,8 @@ fn progress_bar(
     let target = task.progress();
     let total = task.total;
     let paint = match task.status {
-        Status::Active => gradient(90., BLUE, 0x41acff),
-        Status::Paused | Status::Waiting => solid_background(rgb(0xa6b6cc)),
+        Status::Active => gradient(90., 0x4459ed, 0x269efa),
+        Status::Paused | Status::Waiting => gradient(90., 0x899dbb, 0xa0b4d0),
         _ => solid_background(rgb(color)),
     };
     canvas(
@@ -491,11 +517,19 @@ fn progress_bar(
         },
         move |mut bounds, shown, window, _| {
             let radius = bounds.size.height * 0.5;
-            window.paint_quad(fill(bounds, rgba(0x6e92ba30)).corner_radii(radius));
+            window.paint_quad(fill(bounds, rgba(0x5778a526)).corner_radii(radius));
             if shown > 0. {
                 bounds.size.width *= shown;
                 let radius = radius.min(bounds.size.width * 0.5);
                 window.paint_quad(fill(bounds, paint).corner_radii(radius));
+                if active && !compact {
+                    // The highlight moves with the confirmed fill, with no
+                    // extra animation or frame requests when a transfer stalls.
+                    window.paint_quad(
+                        fill(bounds, glass::tint(180., 0xffffff34, 0xffffff00))
+                            .corner_radii(radius),
+                    );
+                }
             }
         },
     )
@@ -506,6 +540,82 @@ fn progress_bar(
 #[cfg(test)]
 mod tests {
     use super::{Category, RowAction::*, Status, Tab, actions};
+
+    #[test]
+    fn captions_and_controls_stay_readable_over_a_selected_row() {
+        use super::{
+            BLUE, GRAY, GREEN, RED, Rgba, SELECTION_END, caption_color, glyph_color, rgb, rgba,
+        };
+
+        fn luminance(c: Rgba) -> f32 {
+            let linear = |v: f32| {
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+        }
+
+        // Sample the darker lower-right pane under the blue end of the
+        // selection, without relying on any reflected light or hover fill.
+        let selected = rgb(0xc6d7f8).blend(rgba(SELECTION_END));
+        let contrast = |c| (luminance(selected) + 0.05) / (luminance(c) + 0.05);
+        for color in [BLUE, GRAY, RED, GREEN] {
+            assert!(contrast(caption_color(color)) >= 4.5, "caption {color:#x}");
+            assert!(contrast(glyph_color(color)) >= 3., "icon {color:#x}");
+        }
+    }
+
+    #[test]
+    fn a_long_peer_report_cannot_elide_the_time_remaining() {
+        let task = super::Task {
+            status: Status::Active,
+            total: 4096,
+            done: 1024,
+            peers: Some(crate::model::PeerPhase::Ed2k {
+                tried: 1500,
+                connecting: 24,
+                waiting: 127,
+                transferring: 16,
+            }),
+            ..Default::default()
+        };
+        let reading = super::rates::Reading {
+            download: 1024,
+            seconds: Some(9),
+            ..Default::default()
+        };
+        let (report, eta) = super::transfer_notes(&task, reading);
+        assert_eq!(eta, Some(9));
+        let report = report.unwrap();
+        assert!(report.contains("127") && report.contains("16"));
+        assert!(!report.contains("00:00:09"));
+    }
+
+    #[test]
+    fn a_previous_eta_never_survives_pause_unknown_size_or_final_bytes() {
+        let reading = super::rates::Reading {
+            download: 1024,
+            seconds: Some(9),
+            ..Default::default()
+        };
+        for (status, total, done) in [
+            (Status::Paused, 4096, 1024),
+            (Status::Waiting, 4096, 1024),
+            (Status::Active, 0, 0),
+            (Status::Active, 4096, 4096),
+        ] {
+            let task = super::Task {
+                status,
+                total,
+                done,
+                ..Default::default()
+            };
+            assert_eq!(super::transfer_notes(&task, reading).1, None);
+        }
+    }
 
     #[test]
     fn unfinished_rows_keep_the_same_controls_in_all_and_downloading() {

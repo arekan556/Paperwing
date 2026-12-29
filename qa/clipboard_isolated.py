@@ -3,7 +3,7 @@
     python -B qa/clipboard_isolated.py --check-isolation
     python -B qa/clipboard_isolated.py path/to/frame-trace-build.exe
 
-Run only with a local Peregrine Falcon build compiled with --features frame-trace.
+Run only with a local Paperwing build compiled with --features frame-trace.
 The test process owns a fresh, noninteractive window station and desktop. A
 desktop alone does NOT isolate the clipboard. Never retry on WinSta0. Exit 2
 means the private station or GPUI window was unavailable (e.g. no usable GPU
@@ -11,7 +11,7 @@ on a noninteractive station). Retry on a compatible isolated Windows VM with
 the same safeguards, or run the Rust clipboard tests as partial coverage only.
 Missing listener/confirmation evidence, unexpected drafts or tasks fail with 1.
 The optional preflight checks the private station, desktop and hidden owner HWND
-only. It never touches a clipboard, runs Peregrine or creates a profile.
+only. It never touches a clipboard, runs Paperwing or creates a profile.
 """
 from __future__ import annotations
 
@@ -115,10 +115,10 @@ def local_build(path):
     binary = path.resolve(strict=True)
     check_drive(binary)
     if not binary.is_file() or binary.suffix.lower() != ".exe":
-        raise ValueError("Expected a local Peregrine Falcon executable")
+        raise ValueError("Expected a local Paperwing executable")
     with binary.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
         if data.find(b"PEREGRINE_CLIPBOARD_TRACE") < 0 and data.find(b"clipboard-confirmed.txt") < 0:
-            raise ValueError("Expected Peregrine Falcon compiled with --features frame-trace")
+            raise ValueError("Expected Paperwing compiled with --features frame-trace")
     return binary
 
 
@@ -157,7 +157,7 @@ class PrivateDesktop:
         isolation_call(set_desktop, self.handle)
         self.verify()
         # Own a real hidden top-level HWND in a process separate from the app.
-        self.owner = isolation_call(create_window, 0, "STATIC", "Peregrine QA owner", 0,
+        self.owner = isolation_call(create_window, 0, "STATIC", "Paperwing QA owner", 0,
                                     0, 0, 1, 1, None, None, None, None)
         self.verify_owner()
 
@@ -227,7 +227,7 @@ class PrivateDesktop:
             if owner.value == pid and is_visible(hwnd):
                 title = c.create_unicode_buffer(128)
                 window_title(hwnd, title, len(title))
-                if title.value == "Peregrine Falcon" and window_prop(hwnd, "PeregrineFalcon.Profile"):
+                if title.value == "Paperwing" and window_prop(hwnd, "PeregrineFalcon.Profile"):
                     found.append(hwnd)
             return True
 
@@ -360,7 +360,7 @@ def worker(binary):
         if binary is None:
             print("Isolation preflight passed. No clipboard access or application launch attempted.")
             return
-        root = Path(tempfile.mkdtemp(prefix="peregrine-clipboard-")).resolve()
+        root = Path(tempfile.mkdtemp(prefix="paperwing-clipboard-")).resolve()
         print("Private QA artifacts", root, flush=True)
         exercise(private, binary, root)
     finally:

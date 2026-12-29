@@ -33,6 +33,24 @@ test("the defaults round-trip through settings and cover small and unknown-size 
   assert.equal(captureUrl(download(), parseRules("exe", "", 1)), null);
 });
 
+test("DASH and numbered archive volumes follow only their own public direct-link rules", () => {
+  const base = "https://downloads.example.org/";
+  for (const [name, ext] of [["show.MPD", "mpd"], ["archive.7z.001", "7z"], ["multi.ZIP.002", "zip"]]) {
+    const url = base + name;
+    for (const rules of [DEFAULT_RULES, parseRules(ext, "", 0)]) {
+      assert.equal(captureUrl(download(url), rules), url);
+      assert.equal(captureUrl(download(url + "?signature=private"), rules), null);
+      assert.equal(captureUrl(download(url.replace("https:", "http:")), rules), null);
+    }
+    assert.equal(captureUrl(download(url), parseRules("mp4,rar", "", 0)), null);
+    assert.equal(captureUrl(download(url), parseRules(ext, "example.org", 0)), null);
+  }
+  for (const name of ["clip%2Empd", "license/clip.mpd", "drm/clip.mpd", "segment1.mpd", "film.m4s",
+    "doc.mpd.exe", "archive.7z.000", ".7z.001", "volume.zip.0021", "archive.rar.001", "movie.001"]) {
+    assert.equal(captureUrl(download(base + name), DEFAULT_RULES), null, name);
+  }
+});
+
 test("only an equivalent public HTTPS installation file on the scoped software mirror can cross origins", () => {
   const redirected = download(installer, { finalUrl: mirror });
   assert.equal(captureUrl(redirected, DEFAULT_RULES), mirror);
@@ -106,7 +124,10 @@ function browser(item = download()) {
         get: async () => structuredClone(local),
         set: async fields => Object.assign(local, fields), remove: async key => { delete local[key]; }
       },
-      session: { set: async fields => Object.assign(session, fields) }
+      session: {
+        get: async key => ({ [key]: structuredClone(session[key]) }),
+        set: async fields => Object.assign(session, structuredClone(fields))
+      }
     },
     alarms: { onAlarm: listener("alarm"), create: async () => {}, clear: async () => {} },
     downloads: {
@@ -231,26 +252,31 @@ test("a terminal change during cold startup or an in-flight request vetoes an ot
   assert.deepEqual(b.state.cancelled, []);
 });
 
-test("only the latest non-private skip is displayed in session storage without a URL, filename or identifier", async () => {
+test("recent non-private skips survive later events without a URL, filename or browser identifier", async () => {
   const b = browser(download(installer + "?token=hidden"));
   await watchDownloads(b.chrome, b.clock);
   await b.events.created(b.state.item);
-  assert.deepEqual(Object.keys(b.session.lastCaptureSkip).sort(), ["at", "reason"]);
-  assert.match(b.session.lastCaptureSkip.reason, /参数/);
-  assert.equal(b.session.lastCaptureSkip.at, b.clock.now());
+  const [skipped] = b.session.captureHistory;
+  assert.deepEqual(Object.keys(skipped).sort(), ["at", "reason", "state"]);
+  assert.match(skipped.reason, /参数/);
+  assert.equal(skipped.at, b.clock.now());
+  assert.equal(skipped.state, "skipped");
   assert.doesNotMatch(JSON.stringify(b.session), /https:|qq\.com|WeChatWin|hidden|token|77/);
   const first = structuredClone(b.session);
   await b.events.created(download("blob:https://private.example.org/secret", { incognito: true }));
   assert.deepEqual(b.session, first);
   b.state.item = download("blob:https://example.org/in-memory");
   await b.events.created(b.state.item);
-  assert.notDeepEqual(b.session, first);
-  assert.deepEqual(Object.keys(b.session), ["lastCaptureSkip"]);
+  assert.deepEqual(b.session.captureHistory[1], skipped);
+  assert.match(b.session.captureHistory[0].reason, /HTTPS/);
+  assert.deepEqual(Object.keys(b.session), ["captureHistory"]);
   assert.deepEqual(b.local, { automatic: true });
   b.state.item = download();
   await b.events.created(b.state.item);
-  assert.equal(b.session.lastCaptureSkip, null);
+  assert.deepEqual(b.session.captureHistory.map(entry => entry.state), ["pending", "skipped", "skipped"]);
   await b.events.erased(77);
+  assert.deepEqual(b.session.captureHistory.map(entry => entry.state), ["withdrawn", "skipped", "skipped"]);
+  assert.doesNotMatch(JSON.stringify(b.session), /https:|qq\.com|WeChatWin|hidden|token|receipt|77/);
 });
 
 test("saved allowlists, optional permissions and disabled capture remain authoritative across startup", async () => {
@@ -306,13 +332,15 @@ test("session storage errors cannot interfere with queue confirmation, and late 
   await watchDownloads(b.chrome, b.clock);
   await b.events.created(b.state.item);
   const late = b.state.item;
+  await b.tick(1);
   b.state.item = download("qmsoft://qqpcdownload_softid=123", { id: 78 });
   await b.events.created(b.state.item);
-  assert.match(b.session.lastCaptureSkip.reason, /普通下载/);
+  assert.match(b.session.captureHistory[0].reason, /普通下载/);
   const latest = structuredClone(b.session);
   b.state.item = { ...late, danger: "safe" };
   await b.events.changed({ id: 77, danger: { current: "safe" } });
-  assert.deepEqual(b.session, latest);
+  assert.deepEqual(b.session.captureHistory[0], latest.captureHistory[0]);
+  assert.equal(b.session.captureHistory[1].state, "pending");
   await b.events.erased(77);
   b.chrome.storage.session.set = async () => { throw new Error("session unavailable"); };
   b.state.status = "accepted";
@@ -344,8 +372,140 @@ test("a browser block, including one delivered during the final status check, wi
     }
     assert.deepEqual(b.state.cancelled, [], mode);
     assert.equal(b.timers.size, 0);
-    assert.match(b.session.lastCaptureSkip.reason, /安全|阻止/);
+    assert.match(b.session.captureHistory[0].reason, /安全|阻止/);
   }
+});
+
+test("a late filename veto reports the actual issue without retaining the filename", async () => {
+  for (const [name, why] of [["QQPCDownload_22.exe", /普通下载/], ["private.pdf.exe", /伪装/]]) {
+    const b = browser();
+    await watchDownloads(b.chrome, b.clock);
+    await b.events.created(b.state.item);
+    await b.events.changed({ id: 77, filename: { current: "C:\\secret\\" + name } });
+    assert.deepEqual(b.state.cancelled, []);
+    assert.equal(b.session.captureHistory[0].state, "withdrawn");
+    assert.match(b.session.captureHistory[0].reason, why);
+    assert.doesNotMatch(JSON.stringify(b.session), /secret|QQPC|private|\.exe/);
+  }
+});
+
+test("a single expiry alarm prunes session data without polling or looking up any download", async () => {
+  const b = browser(download(installer + "?v=2"));
+  const alarms = new Map();
+  b.chrome.alarms.create = async (key, value) => alarms.set(key, value);
+  await watchDownloads(b.chrome, b.clock);
+  await b.events.created(b.state.item);
+  await b.tick(10000);
+  await b.events.created(b.state.item);
+  assert.equal(alarms.size, 1);
+  const [[name, { when }]] = alarms;
+  assert.equal(when, 123456 + 900000);
+  await b.tick(890000);
+  await b.events.alarm({ name });
+  assert.equal(b.session.captureHistory.length, 1);
+  await b.tick(10000);
+  await b.events.alarm({ name });
+  assert.deepEqual(b.session.captureHistory, []);
+  assert.equal(b.state.lookups.length, 2);
+  assert.deepEqual(b.state.messages, []);
+});
+
+test("a restarted worker advances only its pending receipt to accepted after browser cancellation", async () => {
+  const b = browser();
+  await watchDownloads(b.chrome, b.clock);
+  await b.events.created(b.state.item);
+  await b.tick();
+  assert.deepEqual(b.session.captureHistory, [{ at: 123456, state: "pending", receipt }]);
+  b.timers.clear();
+  b.state.status = "accepted";
+  await watchDownloads(b.chrome, b.clock);
+  assert.deepEqual(b.state.cancelled, [77]);
+  assert.deepEqual(b.session.captureHistory, [{ at: 123456, state: "accepted", receipt }]);
+  assert.deepEqual(b.local, { automatic: true });
+  assert.doesNotMatch(JSON.stringify(b.session), /https:|qq\.com|WeChatWin|hidden|token|77/);
+});
+
+test("withdrawal, timeout, decline, lost host and a failed cancellation have distinct anonymous outcomes", async () => {
+  for (const [mode, state, why] of [
+    ["pause", "withdrawn", /暂停/], ["completed", "withdrawn", /完成/], ["revoke", "withdrawn", /权限/],
+    ["rules", "withdrawn", /规则/], ["decline", "withdrawn", /确认/], ["expire", "withdrawn", /超时/],
+    ["lost", "failed", /连接/], ["browser-error", "retained", /两端|浏览器/]
+  ]) {
+    const b = browser();
+    await watchDownloads(b.chrome, b.clock);
+    await b.events.created(b.state.item);
+    if (mode === "pause") await b.events.changed({ id: 77, paused: { current: true } });
+    if (mode === "completed") await b.events.changed({ id: 77, state: { current: "complete" } });
+    if (mode === "revoke") await b.events.removed({ permissions: ["downloads"] });
+    if (mode === "rules") await b.events.storage({ rules: { newValue: DEFAULT_RULES } }, "local");
+    if (mode === "decline") b.state.status = "cancelled";
+    if (mode === "lost") b.chrome.runtime.sendNativeMessage = async () => { throw new Error("secret"); };
+    if (mode === "browser-error") {
+      b.state.status = "accepted";
+      b.chrome.downloads.cancel = async () => { throw new Error("secret"); };
+    }
+    await b.tick(mode === "expire" ? 180001 : 2000);
+    assert.deepEqual(b.state.cancelled, [], mode);
+    assert.equal(b.session.captureHistory.length, 1, mode);
+    const [event] = b.session.captureHistory;
+    assert.equal(event.state, state, mode);
+    assert.match(event.reason, why, mode);
+    assert.doesNotMatch(JSON.stringify(event), /https:|qq\.com|WeChatWin|secret|token|77/, mode);
+    assert.equal(event.receipt, mode === "browser-error" ? receipt : undefined, mode);
+  }
+});
+
+test("a withdrawal racing an admission or missing its reply never claims that the browser was stopped", async () => {
+  for (const reply of ["accepted", "pending", "unknown", "disconnect"]) {
+    const b = browser();
+    await watchDownloads(b.chrome, b.clock);
+    await b.events.created(b.state.item);
+    b.chrome.runtime.sendNativeMessage = async (_, payload) => {
+      assert.deepEqual(payload, { op: "cancel", receipt });
+      if (reply === "disconnect") throw new Error("lost");
+      return { ok: true, status: reply };
+    };
+    await b.events.changed({ id: 77, paused: { current: true } });
+    assert.deepEqual(b.state.cancelled, []);
+    assert.equal(b.session.captureHistory.length, 1);
+    assert.equal(b.session.captureHistory[0].state, reply === "accepted" ? "retained" : "failed", reply);
+    assert.deepEqual(b.local, { automatic: true });
+  }
+});
+
+test("two requests for the same file may be accepted and declined independently", async () => {
+  const b = browser();
+  const second = "68".repeat(16);
+  let captures = 0;
+  b.chrome.downloads.search = async ({ id }) => [download(installer, { id })];
+  b.chrome.runtime.sendNativeMessage = async (_, msg) => {
+    if (msg.op === "capture") return { ok: true, receipt: captures++ ? second : receipt };
+    return { ok: true, status: b.state.status === "pending" ? "pending" :
+      msg.receipt === receipt ? "accepted" : "cancelled" };
+  };
+  await watchDownloads(b.chrome, b.clock);
+  await Promise.all([77, 77, 78].map(id => b.events.created(download(installer, { id }))));
+  assert.equal(captures, 2);
+  assert.deepEqual(b.session.captureHistory.map(x => x.state), ["pending", "pending"]);
+  b.state.status = "accepted";
+  await b.tick();
+  assert.deepEqual(b.state.cancelled, [77]);
+  assert.deepEqual(b.session.captureHistory.map(x => x.state).sort(), ["accepted", "withdrawn"]);
+  assert.equal(b.session.captureHistory.find(x => x.state === "accepted").receipt, receipt);
+});
+
+test("the ninth concurrent candidate gets a skip reason, with no extra receipt or history lookup", async () => {
+  const b = browser();
+  b.chrome.downloads.search = async ({ id }) => [download(installer, { id })];
+  let captures = 0;
+  b.chrome.runtime.sendNativeMessage = async (_, msg) => msg.op === "capture" ?
+    { ok: true, receipt: String(++captures).repeat(32) } : { ok: true, status: "pending" };
+  await watchDownloads(b.chrome, b.clock);
+  for (let id = 1; id <= 9; id++) await b.events.created(download(installer, { id }));
+  assert.equal(captures, 8);
+  assert.equal(b.session.captureHistory[0].state, "skipped");
+  assert.match(b.session.captureHistory[0].reason, /8/);
+  assert.deepEqual(b.state.cancelled, []);
 });
 
 function determine(b, item = b.state.item) {

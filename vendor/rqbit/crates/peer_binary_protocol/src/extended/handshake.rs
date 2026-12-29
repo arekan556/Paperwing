@@ -1,3 +1,4 @@
+// Modified for Peregrine Falcon. See ../../../../PEREGRINE.md.
 use std::net::IpAddr;
 
 use buffers::{ByteBuf, ByteBufT};
@@ -9,7 +10,7 @@ use super::PeerExtendedMessageIds;
 #[derive(Deserialize, Serialize, Debug, Default, Eq, PartialEq)]
 pub struct ExtendedHandshake<ByteBuf: ByteBufT> {
     // BEP 10 says all items of the extended handshake dictionary are optional.
-    // Missing "m" means the peer supports no outgoing extensions.
+    // On a subsequent handshake a missing "m" leaves the existing IDs intact.
     #[serde(default)]
     pub m: PeerExtendedMessageIds,
     #[serde(skip_serializing_if = "Option::is_none")]

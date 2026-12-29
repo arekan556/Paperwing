@@ -50,7 +50,7 @@ pub(super) fn check_root(root: &Path) -> Result<()> {
 }
 
 pub(super) fn read(path: &Path, limit: u64) -> Result<Vec<u8>> {
-    let (file, opened) = metadata::open_regular(path, false).context("BT 缓存文件无效")?;
+    let (file, opened, _) = metadata::open_regular(path, false).context("BT 缓存文件无效")?;
     ensure!(opened.len() <= limit, "BT 缓存过大");
     let mut bytes = Vec::with_capacity(opened.len() as usize);
     file.take(limit + 1).read_to_end(&mut bytes)?;
@@ -58,7 +58,14 @@ pub(super) fn read(path: &Path, limit: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn saved_job(root: &Path, task: &Task) -> Result<Job> {
+pub(super) fn saved_job(root: &Path, task: &Task) -> Result<Job> {
+    ensure!(
+        task.gid
+            .strip_prefix("bt-")
+            .is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())),
+        "BT 任务编号无效"
+    );
+    check_root(root)?;
     let saved: Saved<Vec<Job>> =
         serde_json::from_slice(&read(&root.join("queue.json"), MAX_QUEUE)?)?;
     ensure!(saved.version == FORMAT, "不支持的 BT 队列版本");
@@ -92,18 +99,11 @@ fn saved_job(root: &Path, task: &Task) -> Result<Job> {
 }
 
 pub(crate) fn files(profile: &Path, task: &Task) -> Result<Info> {
-    ensure!(
-        task.gid
-            .strip_prefix("bt-")
-            .is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())),
-        "BT 任务编号无效"
-    );
     let root = profile.join("bt");
-    check_root(&root)?;
     let job = saved_job(&root, task)?;
     let bytes = read(&cache(&root, &task.gid), MAX_META)?;
     let meta = Metadata::parse(&bytes)?;
-    let total = job.verified_size(&meta)?;
+    verify_totals(&job, &meta, task.total)?;
 
     // Filter on validated wire indices before hiding BEP 47 padding.
     let mut files = Vec::new();
@@ -111,19 +111,24 @@ pub(crate) fn files(profile: &Path, task: &Task) -> Result<Info> {
         ensure!(files.len() < MAX_FILES, "种子文件数量过多");
         files.push((path.to_string_lossy().into_owned(), len));
     }
-    // A legacy unfiltered job can have the full size including padding.
-    let padded = meta.size_with_padding();
-    for recorded in [job.task.total, task.total] {
-        ensure!(
-            recorded == 0 || recorded == total || (job.files.is_none() && recorded == padded),
-            "种子文件选择与原任务不一致"
-        );
-    }
     ensure!(!files.is_empty(), "种子中没有可显示的文件");
     Ok(Info {
         hash: job.hash,
         files,
     })
+}
+
+pub(super) fn verify_totals(job: &Job, meta: &Metadata, reported: u64) -> Result<()> {
+    let total = job.verified_size(meta)?;
+    // A legacy unfiltered job can have the full size including padding.
+    let padded = meta.size_with_padding();
+    for recorded in [job.task.total, reported] {
+        ensure!(
+            recorded == 0 || recorded == total || (job.files.is_none() && recorded == padded),
+            "种子文件选择与原任务不一致"
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]

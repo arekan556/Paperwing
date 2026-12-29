@@ -1,5 +1,8 @@
 //! The native profile owns one SQLite connection. The engine owns transfer
 //! checkpoints. Persist identity and lifecycle changes, not every speed sample.
+pub(crate) mod output;
+mod recycle;
+
 use crate::model::{Settings, Status, Task};
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -26,6 +29,8 @@ pub struct Store {
 #[derive(Serialize, Deserialize)]
 struct Details {
     path: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    output_stamp: Option<output::Stamp>,
     done: u64,
     error: String,
     was_finished: bool,
@@ -197,14 +202,17 @@ impl Store {
             if self.dismissed.contains(&task.gid) || task.status == Status::Removed {
                 continue;
             }
+            // A planned name or an inherited display path is never proof of
+            // publication. Only the engine can identify a completed output.
+            if !task.status.is_finished() || task.path.as_os_str().is_empty() {
+                task.output_stamp = None;
+            }
             if let Some(&i) = self.index.get(&task.gid) {
                 let old = &self.tasks[i];
-                // Restored torrent jobs report a magnet link instead of the
-                // original local torrent. Keep the user's source for retry.
                 task.created = old.created;
                 if !old.source.is_empty()
                     && old.source != task.source
-                    && (!task.gid.starts_with("http-") || task.source.is_empty())
+                    && !can_update_source(&old.source, &task)
                 {
                     task.source.clone_from(&old.source);
                 }
@@ -233,6 +241,7 @@ impl Store {
                     old.status != task.status
                         || old.name != task.name
                         || old.path != task.path
+                        || old.output_stamp != task.output_stamp
                         || old.source != task.source
                         || old.total != task.total
                         || old.error != task.error
@@ -359,6 +368,23 @@ pub(crate) fn validate(settings: &Settings) -> Result<()> {
     Ok(())
 }
 
+fn can_update_source(previous: &str, task: &Task) -> bool {
+    if task.gid.starts_with("http-") {
+        return !task.source.is_empty();
+    }
+    // A restored local torrent may report a magnet. Keep its original path.
+    // For magnets, rebuild only so= on the old URI and compare byte-for-byte.
+    // This also preserves the exact info hash, tracker escapes and fragment.
+    if !task.gid.starts_with("bt-") || !previous.starts_with("magnet:") {
+        return false;
+    }
+    let Some((_, files)) = crate::model::magnet_key(&task.source) else {
+        return false;
+    };
+    crate::engine::bt::source_with_selection(previous, files.as_deref())
+        .is_ok_and(|expected| expected == task.source)
+}
+
 fn clear_rates(task: &mut Task) {
     task.speed = 0;
     task.upload = 0;
@@ -414,6 +440,7 @@ fn upsert(tx: &Transaction<'_>, task: &Task, was_finished: bool) -> Result<()> {
     };
     let details = Details {
         path: task.path.clone(),
+        output_stamp: task.output_stamp.clone(),
         done: task.done,
         error: task.error.clone(),
         was_finished,
@@ -452,6 +479,7 @@ fn load_history(db: &Connection) -> Result<Vec<Task>> {
             name: row.get(1)?,
             source: row.get(2)?,
             path: details.path,
+            output_stamp: details.output_stamp,
             status,
             total: row.get(3)?,
             done: details.done,

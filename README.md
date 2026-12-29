@@ -1,103 +1,137 @@
 <p align="center">
-  <img src="assets/app.png" width="96" alt="Peregrine Falcon">
+  <img src="assets/app.png" width="80" alt="Paperwing">
 </p>
-<h1 align="center">Peregrine Falcon</h1>
+<h1 align="center">Paperwing</h1>
 <p align="center">
-  <strong>一款免安装的 Windows 下载器</strong><br>
-  集中管理网页下载、磁力链接和 BT 种子。无需登录，文件直接保存到本地。
+  Paperwing 是一款免安装的 Windows 下载器。<br>集中管理网页下载、磁力链接和 BT 种子，无需登录，文件直接保存到本地。
 </p>
 <p align="center">
-  <a href="https://github.com/arekan556/Peregrine-Falcon/releases/latest/download/Peregrine-Falcon-1.0-windows-x64.zip"><strong>下载 Windows x64 版</strong></a>　·　
-  <a href="https://github.com/arekan556/Peregrine-Falcon/releases/latest/download/Peregrine-Falcon-Extension-1.0.zip">Edge / Chrome 扩展</a>　·　
-  <a href="https://arekan556.github.io/Peregrine-Falcon/">官方网站</a>　·　
-  <a href="https://github.com/arekan556/Peregrine-Falcon/releases/latest">发布说明</a>
+  <a href="PORTABLE.md"><img src="https://img.shields.io/badge/Windows-x64-0078D4" alt="Windows x64"></a>
+  <a href="https://github.com/arekan556/Paperwing/releases/latest"><img src="https://img.shields.io/github/v/release/arekan556/Paperwing?color=237B55" alt="Paperwing 发布说明"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-56647A" alt="MIT 许可证"></a>
 </p>
-<p align="center"><strong>简体中文</strong> · <a href="README.en.md">English</a></p>
+<p align="center">
+  <strong>简体中文</strong> · <a href="README.en.md">English</a>　·　
+  <a href="https://arekan556.github.io/Paperwing/">官方网站</a>　·　
+  <a href="https://arekan556.github.io/Paperwing/assets/Paperwing-film.mp4">观看 36 秒短片</a>
+</p>
+<p align="center">
+  <a href="https://github.com/arekan556/Paperwing/releases/latest/download/Paperwing-Windows-x64.zip"><strong>下载 Windows x64 便携版</strong></a>　·　
+  <a href="https://github.com/arekan556/Paperwing/releases/latest/download/Paperwing-Extension.zip">单独下载 Edge / Chrome 扩展</a>　·　
+  <a href="https://github.com/arekan556/Paperwing/releases/latest/download/SHA256SUMS.txt">SHA-256 校验值</a>
+</p>
 
-![全部任务中同时查看视频、压缩包、音频、照片和文档的下载进度](docs/images/downloads.png)
+![Paperwing 全部任务列表，两个示例文件正在下载，一个已暂停，两个已完成](docs/images/downloads.png)
 
-## 选好文件，再开始下载
+## 开始第一次下载
+
+1. 下载并完整解压 **Paperwing-Windows-x64.zip**，打开 **Paperwing** 文件夹，双击 **Paperwing.exe**。桌面包已包含可选的浏览器扩展。
+2. 按 <kbd>Ctrl</kbd> + <kbd>N</kbd> 新建下载，每行粘贴一个链接。下载单个网页文件时，可先点 **解析** 查看文件名、大小和续传能力。
+3. 点 **浏览** 选择保存目录，再点 **立即下载**。想稍后再下，可关闭 **添加后立即下载**，点 **添加任务**。任务会以暂停状态保存，重启后仍可继续。
+
+## 选择要下载的文件
 
 <table>
 <tr>
 <td width="50%" valign="top">
-  <img src="docs/images/batch.png" alt="四条链接中勾选三条">
-  <br><strong>连续点了好几个下载？</strong><br>
-  浏览器和剪贴板送来的链接会汇到一个窗口。新链接默认全选，重复的自动合并。去掉不需要的几项，选一次目录就能开始。
+  <img src="docs/images/batch.png" alt="新建下载列表里有四条链接，已勾选其中三条">
+  <br><strong>一次确认多条链接</strong><br>
+  浏览器和剪贴板送来的链接会汇到同一个窗口。新链接默认全选，重复链接自动合并。去掉不需要的几项，选一次目录就能开始。
 </td>
 <td width="50%" valign="top">
-  <img src="docs/images/torrent-selection.png" alt="从包含四个文件的种子中选出一段视频">
-  <br><strong>一整套素材，只想要其中一段视频？</strong><br>
-  拖入种子，或在磁力链接旁点「选择文件」。勾选时就能看到所选文件的总大小，确认后只保存选中的文件。
+  <img src="docs/images/torrent-selection.png" alt="在种子的四个文件中只勾选了 132 MB 的高空摄影视频">
+  <br><strong>从整套素材中挑出一个视频</strong><br>
+  拖入种子，或在磁力链接旁点「选择文件」。勾选时就能看到所选文件的总大小。漏选了文件，可以在任务详情里补选。取消勾选会保留已下载的文件。
 </td>
 </tr>
 </table>
-
-## 下载大文件时
-
-- **看进度**　打开任务详情，在同一页查看下载速度曲线、连接数、分段进度和剩余时间。空间不足时，还能看到差多少。
-- **接着下载**　支持多连接下载和断点续传。普通网页下载链接失效时，可以在暂停或失败的任务中更换地址。确认是同一份文件且服务器支持续传后，就能沿用已有进度。
-- **核对文件**　下载完成后，打开单文件任务的「校验文件」，粘贴发布者给出的 SHA-256 校验值，即可核对文件是否一致。
 
 ## 支持的下载方式
 
-| 你手里的内容 | 操作 |
-| --- | --- |
-| HTTP / HTTPS 文件链接 | 按 <kbd>Ctrl</kbd> + <kbd>N</kbd> 新建任务，再粘贴链接，每行一条。单条链接可以先解析，查看文件名和大小。 |
-| 磁力链接或 BT 种子 | 粘贴磁力链接，或把种子文件拖进窗口。支持 BT v1 和含 v1 的混合种子。 |
-| M3U8 点播链接 | 解析未加密的 HLS 点播列表。如果有多个清晰度，可以先选再下载。 |
-| eD2k 或迅雷链接 | 粘贴完整的 eD2k 文件链接，或指向受支持资源的迅雷链接。BT 和 eD2k 的速度取决于在线来源。 |
+| 来源 | 可用功能 | 使用限制 |
+| --- | --- | --- |
+| HTTP / HTTPS | 多连接分段下载、断点续传、更换链接 | 分段和续传取决于服务器支持及文件版本能否确认。 |
+| 磁力链接与 BT 种子 | 选择文件，下载中途调整选择 | 支持 BT v1 和含 v1 的混合种子。速度取决于在线节点。 |
+| HLS / DASH 点播 | 按画质和音轨语言选择，兼容的分离音视频可合并为 MP4 | 支持未加密的 M3U8 和静态单时段 MPD。不支持直播或受保护的媒体。 |
+| eD2k | 查找来源、查看排位、按分块校验 | 需要完整的文件链接。能否开始传输取决于在线来源和对方的上传队列。 |
+| 迅雷链接 | 解析链接并按原始资源类型下载 | 原始资源须属于受支持的下载类型。 |
 
-## 开始使用
+## 管理和恢复下载
 
-桌面压缩包已包含 Edge 和 Chrome 扩展。你可以右键发送单个链接，或打开网页右侧的资源栏，在一页里挑选多个文件。也可以单独开启自动接管，让符合规则的公开 HTTPS 下载直接弹出确认窗口。
+- **查找任务**　按 <kbd>Ctrl</kbd> + <kbd>F</kbd> 搜索文件名或来源链接。侧栏按状态和六种文件类型显示匹配数量。切换栏目会保留搜索词，全选只作用于当前栏的搜索结果。
+- **查看进度**　打开任务详情，查看速度曲线、连接数、分段进度和剩余时间。空间不足时会显示容量缺口。普通网页下载还可以单独调整「连接上限」。
+- **更换失效链接**　在已暂停或失败的网页下载中点「更换链接」，粘贴新地址或从浏览器获取。验证通过后可沿用已有进度，无法确认时可以保留断点或另存副本。
+- **核对文件**　下载完成后，打开单文件任务的「校验文件」，粘贴发布者给出的 SHA-256 校验值，核对文件是否一致。
 
-1. 完整解压 [Windows 版](https://github.com/arekan556/Peregrine-Falcon/releases/latest/download/Peregrine-Falcon-1.0-windows-x64.zip)，双击 **Peregrine Falcon.exe**。如果只用桌面端，现在就可以开始下载。
-2. 在 **设置 → 浏览器扩展** 中，找到对应的浏览器，点 **注册连接**，再点 **打开扩展目录**。
-3. 在浏览器的扩展管理页打开开发人员模式，选择 **加载已解压的扩展**，选中刚打开的扩展文件夹。
+## 连接 Edge 或 Chrome
 
-自动接管和资源悬浮栏默认关闭，可以分别授权。扩展不转发登录凭据，受保护的媒体无法通过它下载。
+桌面端可以独立使用。安装扩展后，右键点击网页链接即可发送到 Paperwing。单独下载的扩展包也需要连接桌面程序。
 
-## 按自己的习惯调整
+1. 在 Paperwing 的 **设置 → 浏览器扩展** 中找到对应浏览器，点 **注册连接**，再点 **打开扩展目录**。
+2. 在浏览器的扩展管理页打开开发人员模式，选择 **加载已解压的扩展**，选中刚打开的文件夹。
+3. 点浏览器工具栏里的 Paperwing 图标，确认显示 **已连接**。
+
+以下两项默认关闭，可按需分别授权。
+
+- **网页资源悬浮栏**　按名称、类型和大小筛选文件，跨页保留勾选。分卷压缩包缺卷时会有提示。
+- **自动接管下载**　符合规则的公开 HTTPS 文件直链会弹出确认窗口。桌面端确认入队前，浏览器继续下载。未勾选或取消的项目留给浏览器处理。扩展不转发登录凭据。
+
+## 设置带宽、外观和声音
 
 <table>
 <tr>
 <td width="50%" valign="top">
-  <img src="docs/images/schedule.png" alt="每天 9 点至 18 点限制下载速度">
+  <img src="docs/images/schedule.png" alt="每天 09:00 到 18:00 把下载速度限制为 8192 KB/s">
   <br><strong>给会议和游戏留带宽</strong><br>
-  设好每天的限速时段，到点自动恢复平时的速度。也可以只限制某个网站的下载速度和同时下载的任务数。
+  在「分时限速」中设置每天的限速时段，结束后自动恢复平时的速度。也可以在「站点规则」里限制某个网站的下载速度和同时下载的任务数。
 </td>
 <td width="50%" valign="top">
-  <img src="docs/images/appearance.png" alt="调节窗口透明度和下载提示音">
-  <br><strong>从磨砂到通透</strong><br>
-  拖动滑块，实时预览窗口的玻璃效果。开始和恢复下载时保持安静，完成和失败时的提示音可以试听或关闭。
+  <img src="docs/images/appearance.png" alt="透明度调至 58%，提示音关闭，鼠标靠近效果、折纸花藤和界面动效开启">
+  <br><strong>从高斯模糊到液态玻璃</strong><br>
+  在「设置 → 外观与声音」中拖动「透明度」滑块，从 0% 的高斯模糊调到 100% 的液态玻璃。拖动时设置面板只留下调节控件，方便预览主窗口。满意后点「保存设置」。
 </td>
 </tr>
 </table>
 
-## 使用小贴士
+- **折纸动效**　在空白的「全部任务」页面点信封，信纸会折成鸟。按住信封画出航线，松手让纸鸟沿线飞行。再点信封或按 <kbd>Esc</kbd> 就能召回。点击玻璃空白处还会开出纸花。「靠近加深蓝色」「折纸花藤」和「界面动效」可分别关闭。
+- **下载提示音**　开始和恢复下载时保持安静。完成和失败时的提示音可以在「外观与声音」中试听或关闭。
+
+## 常见问题
+
+<details>
+<summary><strong>删除任务会把文件一起删掉吗？</strong></summary>
+
+移至应用内的回收站会保留已完成的文件。未完成的任务会停止，部分临时数据可能被清理。若只是想稍后续传，请用「暂停」。
+
+**永久删除或清空回收站时，默认同时删除本地文件。** 想保留文件，请取消勾选「同时删除本地文件」，再点「仅删除记录」。如果无法确认原文件、文件已被同名替换或无法安全删除，Paperwing 会提示原因。可核对后重试，或只删除记录。
+
+</details>
 
 <details>
 <summary><strong>关闭窗口后，怎样让下载继续？</strong></summary>
 
-首次关闭时选择「收至系统托盘」。之后单击托盘图标就能恢复窗口。普通最小化会保留任务栏按钮。
+首次关闭时选择「收至系统托盘」。单击托盘图标即可恢复窗口。普通最小化会保留任务栏按钮。
 
 </details>
 
 <details>
 <summary><strong>可以关闭复制链接时的弹窗吗？</strong></summary>
 
-可以。在「设置 → 系统与通知」中关闭「复制链接时唤起下载窗口」。识别只在本机进行，不保存剪贴板历史。
+在「设置 → 系统与通知」中关闭「复制链接时唤起下载窗口」。链接识别只在本机进行，不保存剪贴板历史。
 
 </details>
 
 <details>
 <summary><strong>应用会自动更新吗？</strong></summary>
 
-默认手动更新。在「设置 → 软件更新」中可以检查更新，也可以选择仅检查、自动下载或空闲安装。
+自动更新默认关闭。可在「设置 → 软件更新」中手动检查，或选择「仅检查」「自动下载」「空闲安装」。安装前，Paperwing 会验证发布签名和更新包的校验值。
 
 </details>
 
----
+## 帮助与反馈
 
-[便携版使用说明](PORTABLE.md) · [浏览器扩展](browser/README.md) · [反馈问题](https://github.com/arekan556/Peregrine-Falcon/issues)
+查看[便携版使用说明](PORTABLE.md)或[浏览器扩展指南](browser/README.md)。如需[反馈问题](https://github.com/arekan556/Paperwing/issues)，请说明操作步骤、预期结果和实际现象。分享截图前请遮住私人链接和本地路径。
+
+## 许可
+
+[Paperwing](https://github.com/arekan556/Paperwing) 采用 [MIT 许可证](LICENSE)。第三方组件的许可和致谢见[第三方声明](THIRD-PARTY-NOTICES.txt)。

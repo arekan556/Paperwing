@@ -239,7 +239,7 @@ impl Desktop {
                 list.into_any_element()
             }))
             .child(muted(
-                "适用于 HTTP 和 HLS。保存后限速即时生效，并发和连接数在新建或恢复时生效。",
+                "保存后，站点限速和 HTTP 分段连接上限即时更新。同时下载数和 HLS、DASH 分片并发上限在任务开始或恢复时生效。",
             ))
     }
 }

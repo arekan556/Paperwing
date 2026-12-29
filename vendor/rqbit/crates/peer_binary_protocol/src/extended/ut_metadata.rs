@@ -159,7 +159,7 @@ impl<'a> UtMetadata<ByteBuf<'a>> {
         #[derive(serde_derive::Deserialize)]
         struct UtMetadataMsg {
             msg_type: u32,
-            piece: u32,
+            piece: Option<u32>,
             total_size: Option<u32>,
         }
 
@@ -185,13 +185,22 @@ impl<'a> UtMetadata<ByteBuf<'a>> {
             }
         };
 
+        // Future message types need not carry the fields used by types 0–2.
+        if message.msg_type > 2 {
+            return Err(MessageDeserializeError::UtMetadataTypeUnknown(
+                message.msg_type,
+            ));
+        }
+        let piece = message
+            .piece
+            .ok_or(MessageDeserializeError::UtMetadataMissingPiece)?;
         match message.msg_type {
             // request
             0 => {
                 if !buf.is_empty() {
                     return Err(MessageDeserializeError::UtMetadataTrailingBytes);
                 }
-                Ok(UtMetadata::Request(message.piece))
+                Ok(UtMetadata::Request(piece))
             }
             // data
             1 => {
@@ -201,7 +210,7 @@ impl<'a> UtMetadata<ByteBuf<'a>> {
 
                 let [data_0, data_1] = buf.get();
                 let d = UtMetadataData {
-                    piece: message.piece,
+                    piece,
                     data_0: data_0.into(),
                     data_1: data_1.into(),
                     total_size,
@@ -214,7 +223,7 @@ impl<'a> UtMetadata<ByteBuf<'a>> {
                 if !buf.is_empty() {
                     return Err(MessageDeserializeError::UtMetadataTrailingBytes);
                 }
-                Ok(UtMetadata::Reject(message.piece))
+                Ok(UtMetadata::Reject(piece))
             }
             other => Err(MessageDeserializeError::UtMetadataTypeUnknown(other)),
         }

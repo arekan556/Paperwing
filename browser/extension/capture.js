@@ -1,4 +1,4 @@
-import { HOST, LinkError, candidate, nativeRequest } from "./common.js";
+import { HOST, LinkError, candidate, nativeRequest, sendLinks } from "./common.js";
 
 export const DEFAULT_RULES = {
   extensions: [
@@ -7,7 +7,7 @@ export const DEFAULT_RULES = {
     "pdf", "epub", "mobi", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "csv", "rtf", "odt", "ods", "odp",
     "mp4", "m4v", "mov", "mkv", "webm", "ogv", "flv", "wmv", "avi", "mpg", "mpeg", "3gp", "rmvb",
     "mp3", "m4a", "m4b", "flac", "ogg", "oga", "wav", "opus", "wma", "aac", "aiff", "ape",
-    "srt", "vtt", "ass", "ssa", "m3u8",
+    "srt", "vtt", "ass", "ssa", "m3u8", "mpd",
     "jpg", "jpeg", "png", "gif", "webp", "avif", "bmp", "heic", "heif", "tif", "tiff", "jxl", "svg", "ico"
   ],
   excluded: [],
@@ -23,6 +23,155 @@ const POLL_MS = 2000;
 const METADATA_MS = 8000;
 const FILENAME_MS = 12000;
 const WAIT_METADATA = Symbol("pending metadata");
+const HISTORY_MS = 15 * 60 * 1000;
+const HISTORY_LIMIT = 12;
+const HISTORY_ALARM = "pf-capture-history";
+// Only these local explanations may enter the session log or the popup.
+const notes = {
+  unsafe: "浏览器尚未确认下载安全。",
+  launcher: "这是软件管家引导程序，请选择普通下载。",
+  inactive: "浏览器下载已暂停、结束或被阻止。",
+  noFinal: "尚未取得最终下载地址。",
+  query: "链接含查询参数或片段，已留在浏览器。",
+  direct: "只接管不含登录信息的公开 HTTPS 直链。",
+  redirect: "下载跳转到了其他来源。",
+  referrer: "来源页面不属于公开 HTTPS 网站。",
+  noReferrer: "无法确认来源页面。",
+  internal: "下载地址或来源页面属于内部网络。",
+  excluded: "下载地址或来源页面在例外域名中。",
+  disguise: "文件名可能伪装了安装包后缀。",
+  manifest: "媒体清单需要明确的 .m3u8 或 .mpd 地址。",
+  fragment: "这是媒体分片，请选择完整文件。",
+  suffix: "文件后缀不在接管规则中。",
+  minimum: "文件过小或大小未知，未达到接管门槛。",
+  retained: "请核对两端的下载状态。",
+  changed: "下载状态或地址已变化。",
+  missing: "浏览器未返回当前下载信息。",
+  expired: "桌面端确认超时，请核对两端的下载状态。",
+  rejected: "桌面端未接收下载，请检查浏览器接入设置。",
+  timeout: "等待确认超时。",
+  declined: "桌面端未确认入队。",
+  noAdmission: "桌面端没有确认入队，已保留浏览器下载。",
+  uncertain: "无法确认浏览器原下载已取消，请核对两端。",
+  disconnected: "接管未完成，请检查桌面端连接和浏览器下载状态。",
+  erased: "浏览器已移除此下载。",
+  busy: "同时等待确认的下载已达 8 项。",
+  paused: "浏览器下载已暂停。",
+  complete: "浏览器下载已完成。",
+  stopped: "浏览器下载已中断或地址已变化。",
+  revoked: "下载权限已撤销。",
+  disabled: "自动接管已关闭。",
+  rules: "接管规则已更改。"
+};
+const historyReasons = new Set(Object.values(notes));
+const PROGRESS_RECEIPT = /^[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}$/;
+const PROGRESS_STATES = new Set(["queued", "running", "paused", "completed", "failed", "cancelled"]);
+const manualSends = new WeakMap();
+let historyQueue = Promise.resolve();
+
+function historyEntry(entry, now) {
+  if (!Number.isSafeInteger(entry?.at) || entry.at > now || now - entry.at >= HISTORY_MS) return;
+  const { at, state, receipt, count, reason } = entry;
+  const row = { at, state };
+  if (state === "sent") {
+    if (!Number.isInteger(count) || count < 1 || count > 100) return;
+    row.count = count;
+  } else if (["accepted", "retained", "pending"].includes(state)) {
+    if (!validReceipt(receipt)) return;
+    row.receipt = receipt;
+  } else if (!["withdrawn", "skipped", "failed", "send-failed"].includes(state)) return;
+  if (["retained", "withdrawn", "skipped", "failed"].includes(state) && historyReasons.has(reason)) row.reason = reason;
+  return row;
+}
+
+function recent(entries, now) {
+  if (!Array.isArray(entries)) return [];
+  return entries.slice(0, HISTORY_LIMIT).map(entry => historyEntry(entry, now)).filter(Boolean);
+}
+
+export async function readHistory(api) {
+  try {
+    const stored = await api.storage.session?.get("captureHistory");
+    return recent(stored?.captureHistory, Date.now()).filter(row => !row.receipt || PROGRESS_RECEIPT.test(row.receipt));
+  } catch { return []; }
+}
+
+// Snapshots are display-only. A malformed, stale or missing snapshot must
+// never be interpreted as a receipt poll or an instruction to cancel.
+export async function downloadProgress(api, entries) {
+  const receipts = [...new Set(recent(entries, Date.now())
+    .filter(row => row.state === "accepted" || row.state === "retained")
+    .map(row => row.receipt).filter(id => PROGRESS_RECEIPT.test(id)))];
+  const result = new Map();
+  if (!receipts.length) return result;
+  let items;
+  try {
+    ({ items } = await native(api, { op: "progress", receipts }));
+  } catch { return result; }
+  if (!Array.isArray(items) || items.length > HISTORY_LIMIT) return result;
+  const seen = new Set();
+  for (const item of items) {
+    if (!receipts.includes(item?.receipt)) continue;
+    const { receipt, state, done, total } = item;
+    if (seen.has(receipt)) {
+      result.delete(receipt);
+      continue;
+    }
+    seen.add(receipt);
+    if (!PROGRESS_STATES.has(state) || !Number.isSafeInteger(done) || done < 0 ||
+        total !== null && (!Number.isSafeInteger(total) || total <= 0 || done > total)) continue;
+    result.set(receipt, { state, done, total });
+  }
+  return result;
+}
+
+// The popup and the service worker can both submit drafts. Serialize only
+// diagnostics, never admission, browser validation or native messaging.
+async function saveHistory(api, event, clock = Date, receipt) {
+  const session = api.storage?.session;
+  if (!session?.get) return;
+  async function update() {
+    const { captureHistory } = await session.get("captureHistory");
+    const now = clock.now();
+    const entries = recent(captureHistory, now);
+    const row = event && historyEntry({ at: now, ...event }, now);
+    if (row) {
+      const index = receipt ? entries.findIndex(row => row.receipt === receipt && row.state === "pending") : -1;
+      // A late receipt updates the existing row without obscuring a newer skip.
+      if (index >= 0) entries[index] = { ...row, at: entries[index].at };
+      else entries.unshift(row);
+      entries.sort((a, b) => b.at - a.at);
+      if (entries.length > HISTORY_LIMIT) {
+        // At most eight active receipts. Keep their rows until resolved.
+        const last = entries.findLastIndex(row => row.state !== "pending");
+        entries.splice(last, 1);
+      }
+    }
+    await session.set({ captureHistory: entries });
+    const oldest = entries.at(-1);
+    if (oldest) await api.alarms?.create(HISTORY_ALARM, { when: oldest.at + HISTORY_MS });
+  }
+  try {
+    const locks = globalThis.navigator?.locks;
+    if (locks) await locks.request(HISTORY_ALARM, update);
+    else await (historyQueue = historyQueue.then(update, update));
+  } catch { /* Diagnostics never change the result of a send. */ }
+}
+
+export async function sendTrackedLinks(input, api = chrome) {
+  let sends = manualSends.get(api.runtime);
+  if (!sends) manualSends.set(api.runtime, sends = new Map());
+  if (sends.has(input)) return sends.get(input);
+  const result = sendLinks(input, api.runtime).then(async count => {
+    await saveHistory(api, { state: "sent", count });
+    return count;
+  }, async error => {
+    await saveHistory(api, { state: "send-failed" });
+    throw error;
+  }).finally(() => sends.delete(input));
+  sends.set(input, result);
+  return result;
+}
 
 function metadata(api, agent = globalThis.navigator?.userAgent || "") {
   return { version: api.runtime.getManifest().version, browser: /\bEdg\//.test(agent) ? "edge" : "chrome" };
@@ -173,13 +322,11 @@ function scanning(danger) {
   return !danger || danger === "asyncScanning" || danger === "asyncLocalPasswordScanning";
 }
 
-const UNSAFE = "浏览器尚未确认下载安全。";
-const LAUNCHER = "这是软件管家引导程序，请选择普通下载。";
 const launcher = value => /qmsoft|qqpcdownload/i.test(value);
 const basename = path => typeof path === "string" ? path.split(/[\\/]/).at(-1) : "";
-function blockedName(path) {
+function nameRisk(path) {
   const name = basename(path);
-  return launcher(name) || disguised(name);
+  return launcher(name) ? notes.launcher : disguised(name) ? notes.disguise : null;
 }
 
 // Only inspect the download being created. All exclusions are evaluated locally.
@@ -187,54 +334,56 @@ function blockedName(path) {
 function decision(item, rules) {
   if (!item || item.incognito !== false || item.byExtensionId) return {};
   if (item.state !== "in_progress" || item.paused !== false || item.error) {
-    return { reason: "浏览器下载已暂停、结束或被阻止。" };
+    return { reason: notes.inactive };
   }
   if (item.danger !== "safe") {
-    return { reason: UNSAFE, retry: scanning(item.danger) };
+    return { reason: notes.unsafe, retry: scanning(item.danger) };
   }
   const filename = basename(item.filename);
-  if ([item.url, item.finalUrl, filename].some(launcher)) return { reason: LAUNCHER };
-  if (!item.url || !item.finalUrl) return { reason: "尚未取得最终下载地址。", retry: true };
+  if ([item.url, item.finalUrl, filename].some(launcher)) return { reason: notes.launcher };
+  if (!item.url || !item.finalUrl) return { reason: notes.noFinal, retry: true };
   if (/[?#]/.test(item.url) || /[?#]/.test(item.finalUrl)) {
-    return { reason: "链接含查询参数或片段，已留在浏览器。" };
+    return { reason: notes.query };
   }
   const source = direct(item.url);
   const target = direct(item.finalUrl);
-  if (!source || !target) return { reason: "只接管不含登录信息的公开 HTTPS 直链。" };
-  if (!compatibleOrigins(source, target)) return { reason: "下载跳转到了其他来源。" };
+  if (!source || !target) return { reason: notes.direct };
+  if (!compatibleOrigins(source, target)) return { reason: notes.redirect };
   const hosts = [source.url.hostname, target.url.hostname];
   if (item.referrer) {
     try {
       const ref = new URL(item.referrer);
       if (ref.protocol !== "https:" || ref.username || ref.password || !candidate(ref.origin)) {
-        return { reason: "来源页面不属于公开 HTTPS 网站。" };
+        return { reason: notes.referrer };
       }
       hosts.push(ref.hostname);
-    } catch { return { reason: "无法确认来源页面。" }; }
+    } catch { return { reason: notes.noReferrer }; }
   }
   for (const hostname of hosts) {
     const host = hostname.replace(/\.$/, "");
-    if (/\.(?:private|corp|localnet)$/.test(host)) return { reason: "下载地址或来源页面属于内部网络。" };
+    if (/\.(?:private|corp|localnet)$/.test(host)) return { reason: notes.internal };
     if (rules.excluded.some(domain => host === domain || host.endsWith("." + domain))) {
-      return { reason: "下载地址或来源页面在例外域名中。" };
+      return { reason: notes.excluded };
     }
   }
-  if (launcher(source.path) || launcher(target.path)) return { reason: LAUNCHER };
-  if ([source.name, target.name, filename].some(disguised)) return { reason: "文件名可能伪装了安装包后缀。" };
+  if (launcher(source.path) || launcher(target.path)) return { reason: notes.launcher };
+  if ([source.name, target.name, filename].some(disguised)) return { reason: notes.disguise };
   const path = target.path.toLowerCase();
-  if (path.endsWith(".m3u8") && !/\.m3u8$/i.test(target.url.pathname)) {
-    return { reason: "播放列表需要明确的 .m3u8 地址。" };
+  const manifest = /\.(?:m3u8|mpd)$/;
+  if (manifest.test(path) && !manifest.test(target.url.pathname.toLowerCase())) {
+    return { reason: notes.manifest };
   }
-  if (/\.(?:mp4|m4a|aac|webm|m4v|mp3|ogg|opus|srt|vtt|ass|ssa|m3u8)$/.test(path) &&
+  if (/\.(?:mp4|m4a|aac|webm|m4v|mp3|ogg|opus|srt|vtt|ass|ssa|m3u8|mpd)$/.test(path) &&
       (/(?:^|[./_-])(?:init|chunks?|segments?|seg|fragments?|frag|part)(?:[./_-]|\d|$)/.test(path) ||
-       !path.endsWith(".m3u8") && /\/(?:dash|hls)\/(?:[^/]+\/)*\d+\.\w+$/.test(path))) {
-    return { reason: "这是媒体分片，请选择完整文件。" };
+       !manifest.test(path) && /\/(?:dash|hls)\/(?:[^/]+\/)*\d+\.\w+$/.test(path))) {
+    return { reason: notes.fragment };
   }
-  if (!rules.extensions.some(extension => path.endsWith("." + extension))) {
-    return { reason: "文件后缀不在接管规则中。", retry: !item.filename && !target.name.includes(".") };
+  const volume = /[^/]\.(7z|zip)\.(?!000$)\d{3}$/.exec(path);
+  if (!rules.extensions.some(extension => path.endsWith("." + extension) || volume?.[1] === extension)) {
+    return { reason: notes.suffix, retry: !item.filename && !target.name.includes(".") };
   }
   if (rules.minimumMiB > 0 && !(item.totalBytes >= rules.minimumMiB * 1048576)) {
-    return { reason: "文件过小或大小未知，未达到接管门槛。", retry: !(item.totalBytes >= 0) };
+    return { reason: notes.minimum, retry: !(item.totalBytes >= 0) };
   }
   return { url: target.url.href };
 }
@@ -362,8 +511,9 @@ export function watchDownloads(api, clock = {
         // The tentative name or a later safety verdict can veto a previously
         // eligible download, even before onChanged or search reflects it.
         const unsafe = item.danger !== "safe" && (job.url || job.suggest || !scanning(item.danger));
-        if (item.error || unsafe || blockedName(item.filename)) {
-          job.blocked = true;
+        const nameIssue = nameRisk(item.filename);
+        if (item.error || unsafe || nameIssue) {
+          job.blocked = nameIssue || notes.unsafe;
           void drop(job.id);
         } else if (expected && job.rules && !job.waiting && !job.filenameSeen && captureUrl(item, job.rules) === expected) {
           job.filenameTimer = clock.setTimeout(() => releaseFilename(job), FILENAME_MS);
@@ -377,14 +527,17 @@ export function watchDownloads(api, clock = {
   }
 
   async function report(job) {
-    if (!job.reportable || job.serial !== latest || !api.storage.session) return;
-    if ((job.dropped || job.waiting) && !job.blocked) return;
-    const reason = job.blocked ? UNSAFE : job.reason;
-    if (job.reported === reason) return;
-    job.reported = reason;
-    const lastCaptureSkip = reason ? { reason, at: clock.now() } : null;
-    try { await api.storage.session.set({ lastCaptureSkip }); }
-    catch { /* A session diagnostic must never affect handoff. */ }
+    if (!job.reportable && !job.receipt || job.waiting && !job.dropped) return;
+    const reason = job.blocked || job.stopReason || job.reason;
+    const state = job.outcome || (job.dropped || job.receipt ? "withdrawn" : "skipped");
+    if (job.reported === state) return;
+    job.reported = state;
+    const event = { at: job.started, state };
+    if (["pending", "accepted", "retained"].includes(state)) event.receipt = job.receipt;
+    if (state !== "accepted" && state !== "pending") {
+      event.reason = reason || (state === "retained" ? notes.retained : notes.changed);
+    }
+    await saveHistory(api, event, clock, job.receipt);
   }
 
   async function current(job) {
@@ -397,7 +550,7 @@ export function watchDownloads(api, clock = {
     const canWait = !job.receipt && clock.now() < job.created + METADATA_MS;
     if (!item) {
       releaseFilename(job);
-      job.reason = "浏览器未返回当前下载信息。";
+      job.reason = notes.missing;
       return canWait ? WAIT_METADATA : null;
     }
     job.reportable = item.incognito === false && !item.byExtensionId;
@@ -437,8 +590,13 @@ export function watchDownloads(api, clock = {
     const key = PREFIX + job.id;
     let repeat = false;
     let terminal = false;
+    job.outcome = null;
     try {
-      if (job.dropped || clock.now() >= job.created + 2 * WINDOW_MS) return;
+      if (job.dropped) return;
+      if (clock.now() >= job.created + 2 * WINDOW_MS) {
+        job.reason = notes.expired;
+        return;
+      }
       if (job.waiting && clock.now() >= job.created + METADATA_MS) {
         job.waiting = false;
         return;
@@ -454,8 +612,10 @@ export function watchDownloads(api, clock = {
         job.url = url;
         job.created = clock.now();
         job.receipt = await requestCapture(api, url, clock);
-        if (!job.receipt || job.dropped) {
-          job.reason = "桌面端未接收下载，请检查浏览器接入设置。";
+        if (job.dropped) return;
+        if (!job.receipt) {
+          job.outcome = "failed";
+          job.reason = notes.rejected;
           return;
         }
         const { receipt, startTime, created } = job;
@@ -476,20 +636,29 @@ export function watchDownloads(api, clock = {
       const op = clock.now() >= job.created + WINDOW_MS ? "cancel" : "poll";
       const { status } = await channel.send({ op, receipt: job.receipt });
       if (status === "pending") {
+        if (job.dropped) return;
+        job.outcome = "pending";
         repeat = true;
       } else if (status === "cancelled") {
         terminal = true;
+        job.reason = op === "cancel" ? notes.timeout : notes.declined;
       } else if (status === "accepted") {
         terminal = true;
+        job.outcome = "retained";
         if (await refreshed(job) === url && !job.dropped && clock.now() < job.created + 2 * WINDOW_MS) {
           await api.downloads.cancel(job.id);
+          job.outcome = "accepted";
         }
       } else {
-        job.reason = "桌面端没有确认入队，已保留浏览器下载。";
+        job.outcome = "failed";
+        job.reason = notes.noAdmission;
       }
     } catch {
-      // A bridge or browser error always leaves the original in the browser.
-      job.reason = "接管未完成，请检查桌面端连接和浏览器下载状态。";
+      if (job.outcome === "retained") job.reason = notes.uncertain;
+      else {
+        job.outcome = "failed";
+        job.reason = notes.disconnected;
+      }
     } finally {
       job.busy = false;
       if (repeat && !job.dropped) {
@@ -500,7 +669,14 @@ export function watchDownloads(api, clock = {
         if (job.receipt) {
           const cleanup = [api.storage.local.remove(key), api.alarms.clear(key)];
           if (!terminal) cleanup.push(channel.send({ op: "cancel", receipt: job.receipt }));
-          await Promise.allSettled(cleanup);
+          const [, , cancellation] = await Promise.allSettled(cleanup);
+          // A withdrawal may lose to a desktop commit. It can update the
+          // diagnostic, never revive the right to stop the browser download.
+          if (!terminal) {
+            const status = cancellation.value?.status;
+            if (status === "accepted") job.outcome = "retained";
+            else if (status !== "cancelled") job.outcome = "failed";
+          }
         }
         if (![...jobs.values()].some(active => active.receipt)) channel.closeIfIdle();
       }
@@ -510,24 +686,25 @@ export function watchDownloads(api, clock = {
 
   function start(id, data) {
     if (jobs.has(id)) return;
-    const job = { ...data, id };
+    const job = { ...data, id, started: data.created };
     jobs.set(id, job);
     return run(job);
   }
 
-  function drop(id) {
+  function drop(id, reason = notes.erased) {
     earlyStops?.add(id);
     creating.delete(id);
     const job = jobs.get(id);
     if (!job) return;
     job.dropped = true;
+    job.stopReason ||= reason;
     releaseFilename(job);
     return run(job);
   }
-  function dropAll() {
+  function dropAll(reason) {
     earlyStops?.add("all");
     creating.clear();
-    return Promise.all([...jobs.keys()].map(drop));
+    return Promise.all([...jobs.keys()].map(id => drop(id, reason)));
   }
 
   async function created(item) {
@@ -535,14 +712,18 @@ export function watchDownloads(api, clock = {
         item.paused || item.state !== "in_progress" || item.byExtensionId) return;
     // A cold worker can receive onCreated before its persisted receipts load.
     // Reserve the ID synchronously so pause, erase and revocation win the race.
-    if (jobs.has(item.id) || creating.has(item.id) || jobs.size + creating.size >= 8) return;
+    if (jobs.has(item.id) || creating.has(item.id)) return;
+    if (jobs.size + creating.size >= 8) {
+      if (knownRules) await saveHistory(api, { state: "skipped", reason: notes.busy }, clock);
+      return;
+    }
     const serial = ++latest;
     creating.set(item.id, serial);
     const keys = existingKeys || await existing;
     if (creating.get(item.id) !== serial) return;
     creating.delete(item.id);
     if (!keys || keys.has(PREFIX + item.id) || jobs.size >= 8) return;
-    const blocked = !!item.error || item.danger !== "safe" && !scanning(item.danger);
+    const blocked = item.error || item.danger !== "safe" && !scanning(item.danger) ? notes.unsafe : null;
     const initialUrl = knownRules && captureUrl(item, knownRules);
     return start(item.id, { serial, startTime: item.startTime, source: item.url, created: clock.now(), blocked,
       initialUrl, rules: knownRules });
@@ -551,15 +732,18 @@ export function watchDownloads(api, clock = {
   function changed(delta) {
     const job = jobs.get(delta.id);
     const sent = job?.url || job?.receipt;
-    const unsafe = blockedName(delta.filename?.current) ||
+    const nameIssue = nameRisk(delta.filename?.current);
+    const unsafe = nameIssue ||
       delta.danger && delta.danger.current !== "safe" && (sent || job?.suggest || !scanning(delta.danger.current));
     if (job && (unsafe || /^(?:FILE_BLOCKED|FILE_VIRUS_INFECTED|FILE_SECURITY_CHECK_FAILED)$/.test(delta.error?.current))) {
-      job.blocked = true;
+      job.blocked = nameIssue || notes.unsafe;
     }
     if (unsafe || delta.error?.current || delta.paused?.current || delta.state && delta.state.current !== "in_progress" ||
         job && delta.startTime && delta.startTime.current !== job.startTime ||
         sent && (delta.url && delta.url.current !== job.source || delta.finalUrl && delta.finalUrl.current !== job.url)) {
-      return drop(delta.id);
+      const reason = delta.paused?.current ? notes.paused :
+        delta.state?.current === "complete" ? notes.complete : notes.stopped;
+      return drop(delta.id, reason);
     }
     if (!job || !(delta.url || delta.finalUrl || delta.danger || delta.filename || delta.totalBytes)) return;
     if (job.busy) job.dirty = true;
@@ -588,7 +772,7 @@ export function watchDownloads(api, clock = {
     if (!change.permissions?.includes("downloads")) return;
     ++generation;
     knownRules = null;
-    return Promise.allSettled([dropAll(), api.storage.local.set({ automatic: false })]);
+    return Promise.allSettled([dropAll(notes.revoked), api.storage.local.set({ automatic: false })]);
   });
   api.storage.onChanged.addListener((changes, area) => {
     if (area !== "local" || !(changes.rules || changes.automatic)) return;
@@ -596,11 +780,12 @@ export function watchDownloads(api, clock = {
     if (changes.automatic && changes.automatic.newValue !== true) {
       ++generation;
       knownRules = null;
-      return dropAll();
+      return dropAll(notes.disabled);
     }
-    return Promise.all([loadRules(), changes.rules && dropAll()]);
+    return Promise.all([loadRules(), changes.rules && dropAll(notes.rules)]);
   });
   api.alarms.onAlarm.addListener(({ name }) => {
+    if (name === HISTORY_ALARM) return saveHistory(api, null, clock);
     if (!name.startsWith(PREFIX)) return;
     const job = jobs.get(Number(name.slice(PREFIX.length)));
     return job ? run(job) : api.alarms.clear(name);

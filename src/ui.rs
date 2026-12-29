@@ -5,6 +5,7 @@ mod chrome;
 mod close;
 #[cfg(windows)]
 mod display_clock;
+mod filename;
 mod forms;
 mod glass;
 mod incoming;
@@ -13,6 +14,9 @@ mod motion;
 mod options;
 mod pacing;
 mod panels;
+mod paper;
+mod rates;
+mod refresh;
 mod rows;
 mod scroll;
 mod shell;
@@ -23,7 +27,7 @@ mod verify;
 use crate::{
     engine::Command,
     list::{ListState, Sort, Tab},
-    model::{Category, Settings, Status, Task, bytes, parse_submissions, rate},
+    model::{Category, Settings, Status, Task, bytes, format_eta, parse_submissions, rate},
     session::{Catalog, Request, Update},
 };
 use gpui::{prelude::*, *};
@@ -34,13 +38,13 @@ use std::{
     time::Duration,
 };
 
-pub const BLUE: u32 = 0x166bff;
+pub const BLUE: u32 = 0x225ff1;
 const GREEN: u32 = 0x06a77e;
-const INK: u32 = 0x152641;
-const GRAY: u32 = 0x697e9a;
+const INK: u32 = 0x14233e;
+const GRAY: u32 = 0x596e8c;
 const LINE: u32 = 0xe8eef8;
 const RED: u32 = 0xdc4657;
-const PALE: u32 = 0xeaf3ff;
+const PALE: u32 = 0xebf1ff;
 const WHITE: u32 = 0xffffff;
 
 fn row() -> Div {
@@ -96,14 +100,14 @@ fn floating_panel(width: f32) -> Div {
     col()
         .w(px(width))
         .relative()
-        .rounded(px(24.))
+        .rounded(px(19.))
         .border_1()
         .border_color(rgba(0xffffffef))
         .bg(glass::sheet())
-        .child(glass::rim(23., 0.93))
+        .child(glass::crystal(18., 0.82))
         .shadow(vec![
-            elevation(0x0a376338, 24., 66., -8.),
-            elevation(0x17356416, 4., 16., -2.),
+            elevation(0x15295738, 22., 68., -8.),
+            elevation(0x102e661a, 4., 18., -2.),
         ])
         .text_color(rgb(INK))
         .text_size(px(14.))
@@ -118,14 +122,14 @@ fn button_base(id: &'static str, label: &'static str) -> Stateful<Div> {
         .gap(px(6.))
         .px(px(18.))
         .h(px(36.))
-        .rounded_full()
+        .rounded(px(10.))
         .relative()
         .border_1()
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
         .text_size(px(14.))
         .focus(|d| d.border_color(rgb(0x5595ff)))
-        .child(glass::rim(17., 0.44))
+        .child(glass::rim(9., 0.29))
         .child(label)
 }
 
@@ -142,7 +146,7 @@ fn button(id: &'static str, label: &'static str, primary: bool) -> Stateful<Div>
         .when(!primary, |d| {
             d.bg(glass::clear())
                 .shadow(glass::soft_shadow())
-                .border_color(rgba(0xffffffcd))
+                .border_color(rgba(0x6482b92e))
                 .text_color(rgb(0x2d435f))
                 .active(|d| d.bg(rgb(0xd9e9ff)))
                 .hover(|d| {
@@ -181,12 +185,14 @@ pub(crate) struct Desktop {
     options: Option<options::Editor>,
     updater: updater::Controller,
     appearance: Option<appearance::Editor>,
+    paper: paper::Scene,
     sounds: crate::sound::Sounds,
     clock: pacing::FrameClock,
     motion: motion::Motion,
     store: Catalog,
     tx: Sender<Request>,
     list: ListState,
+    rows_view: Option<std::rc::Rc<shell::RowsView>>,
     scroll: UniformListScrollHandle,
     wheel: scroll::Wheel,
     search: Entity<InputState>,
@@ -195,8 +201,10 @@ pub(crate) struct Desktop {
     sorting: bool,
     form: Option<forms::Form>,
     details: Option<String>,
+    bt_reselect: Option<forms::Reselect>,
     detail_files: Option<(String, Option<crate::engine::bt::detail::Info>)>,
     confirm: Option<Vec<String>>,
+    erase_files: bool,
     online: bool,
     busy: bool,
     configuring: bool,
@@ -204,9 +212,9 @@ pub(crate) struct Desktop {
     fault: Option<String>,
     toast: Option<(String, bool)>,
     toast_id: u64,
-    speeds: std::collections::HashMap<String, std::collections::VecDeque<u64>>,
-    throughput: std::collections::VecDeque<u64>,
+    rates: rates::Rates,
     source_edit: Option<source::Editor>,
+    refreshing: Option<String>,
     inbox: std::collections::VecDeque<Draft>,
     #[cfg(windows)]
     clipboard: crate::clipboard::Dedupe,
@@ -227,6 +235,12 @@ impl Drop for Desktop {
 }
 
 impl Desktop {
+    fn effects(&self) -> crate::model::Effects {
+        self.appearance
+            .as_ref()
+            .map_or(self.store.settings().extra.effects, |draft| draft.effects)
+    }
+
     pub fn new(
         store: Catalog,
         tx: Sender<Request>,
@@ -253,9 +267,11 @@ impl Desktop {
             .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
+                this.updater.interrupt_idle();
                 this.motion.allowed = motion::system_motion();
             } else {
                 this.motion.hover = None;
+                this.paper.suspend();
             }
             cx.notify();
         })
@@ -305,7 +321,19 @@ impl Desktop {
                             this.refresh_capture(window, cx);
                             this.refresh_update(window, cx);
                         }
-                        if refresh {
+                        // A stalled engine can stop producing changed snapshots.
+                        // Finish the current display interval on the existing timer.
+                        let now = std::time::Instant::now();
+                        let due = this.rates.due(now);
+                        if due {
+                            this.refresh_rates(now);
+                        }
+                        let retry_due = tick.is_multiple_of(10) && this.details.as_ref().is_some_and(|id| {
+                            this.store.tasks().iter().any(|t| t.gid == *id
+                                && matches!(t.diagnostics, Some(crate::model::TransferDiagnostics::Ed2k(d))
+                                    if d.next_retry.is_some()))
+                        });
+                        if refresh || due || retry_due {
                             cx.notify();
                         }
                     })
@@ -326,6 +354,7 @@ impl Desktop {
             updater: Default::default(),
             capture: None,
             appearance: None,
+            paper: Default::default(),
             sounds: Default::default(),
             clock: pacing::FrameClock::new(cx.entity_id(), window),
             motion: motion::Motion::new(),
@@ -336,21 +365,24 @@ impl Desktop {
             scroll: UniformListScrollHandle::new(),
             wheel: scroll::Wheel::default(),
             list: ListState::default(),
+            rows_view: None,
             online: false,
             busy: false,
             configuring: false,
             compact: false,
             sorting: false,
             details: None,
+            bt_reselect: None,
             detail_files: None,
             confirm: None,
+            erase_files: true,
             form: None,
             fault: None,
             toast: None,
             toast_id: 0,
-            speeds: Default::default(),
-            throughput: Default::default(),
+            rates: Default::default(),
             source_edit: None,
+            refreshing: None,
             inbox: Default::default(),
             #[cfg(windows)]
             clipboard: Default::default(),
@@ -380,11 +412,24 @@ impl Desktop {
         cx.notify();
     }
 
+    fn refresh_rates(&mut self, now: std::time::Instant) {
+        self.rates.observe(
+            self.store
+                .tasks()
+                .iter()
+                .filter(|t| self.store.live(&t.gid)),
+            now,
+        );
+    }
+
     fn receive(&mut self, event: Update, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             Update::AppearanceSaved(result) => self.on_appearance_saved(result, window, cx),
             Update::CloseChoiceSaved(result) => self.finish_close(result, window, cx),
             Update::Browser(request) => {
+                if self.accept_refresh(&request, window, cx) {
+                    return;
+                }
                 self.incoming_draft(
                     Draft {
                         request,
@@ -409,6 +454,16 @@ impl Desktop {
                     cx,
                 );
             }
+            Update::SourceConflict {
+                gid,
+                source,
+                reason,
+                done,
+                total,
+            } => {
+                self.busy = false;
+                self.source_conflict(gid, source, reason, done, total, cx);
+            }
             Update::SourceChangeFailed { gid, error } => {
                 self.busy = false;
                 if let Some(editor) = self.source_edit.as_mut().filter(|e| e.gid == gid) {
@@ -425,6 +480,7 @@ impl Desktop {
                     self.revoke_background_update(cx);
                 }
                 self.store = view;
+                self.rows_view = None;
                 #[cfg(windows)]
                 if clipboard_changed {
                     self.watch_clipboard(window, cx);
@@ -435,6 +491,9 @@ impl Desktop {
                     self.store.sounds_enabled(),
                 );
                 self.update_power(cx);
+                if changes.complete > 0 {
+                    self.deliver(Tab::Finished, window);
+                }
                 #[cfg(windows)]
                 {
                     let opts = &self.store.settings().extra.system;
@@ -451,32 +510,7 @@ impl Desktop {
                 }
                 #[cfg(not(windows))]
                 let _ = changes;
-                let mut next = std::collections::HashMap::new();
-                for task in self
-                    .store
-                    .tasks()
-                    .iter()
-                    .filter(|t| t.status == Status::Active)
-                {
-                    let mut values = self.speeds.remove(&task.gid).unwrap_or_default();
-                    if values.len() >= 60 {
-                        values.pop_front();
-                    }
-                    values.push_back(task.speed);
-                    next.insert(task.gid.clone(), values);
-                }
-                self.speeds = next;
-                // Keep real aggregate samples, including stalls. Once all
-                // downloads stop the next transfer starts with a clean graph.
-                if self.speeds.is_empty() {
-                    self.throughput.clear();
-                } else {
-                    if self.throughput.len() >= 36 {
-                        self.throughput.pop_front();
-                    }
-                    self.throughput
-                        .push_back(self.store.tasks().iter().map(|t| t.speed).sum());
-                }
+                self.refresh_rates(std::time::Instant::now());
                 self.list.reconcile(self.store.tasks());
             }
             Update::Ready => {
@@ -488,6 +522,7 @@ impl Desktop {
             }
             Update::Offline(error) => {
                 self.online = false;
+                self.rates = Default::default();
                 self.update_power(cx);
                 self.busy = false;
                 self.configuring = false;
@@ -550,7 +585,9 @@ impl Desktop {
                         } else {
                             Tab::Downloading
                         };
+                        self.clear_search(window, cx);
                         self.set_tab(tab, window, cx);
+                        self.deliver(Tab::Downloading, window);
                     }
                     if !matches!(self.toast, Some((_, true))) {
                         self.message(format!("已添加 {count} 个下载任务"), false, cx);
@@ -565,7 +602,8 @@ impl Desktop {
             }
             Update::Edited(text) => {
                 self.busy = false;
-                self.list.clear();
+                // The preceding snapshot already reconciled the selection
+                // by ID. A later acknowledgement must not clear other rows.
                 self.message(text, false, cx);
             }
         }
@@ -662,7 +700,13 @@ impl Desktop {
         }
         let waits = !matches!(
             request,
-            Request::Engine(Command::Pause(_) | Command::Resume(_) | Command::Restart)
+            Request::Engine(
+                Command::Pause(_)
+                    | Command::Resume(_)
+                    | Command::SelectFiles { .. }
+                    | Command::SetHttpLimit { .. }
+                    | Command::Restart
+            )
         );
         if waits && self.busy {
             self.message("正在处理上一个操作", true, cx);
@@ -692,13 +736,33 @@ impl Desktop {
     }
 
     fn set_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.modal() || self.sorting {
+            return;
+        }
+        self.focus.focus(window);
+        if self.list.tab == tab {
+            return;
+        }
         self.list.tab = tab;
         self.list.clear();
+        self.wheel = Default::default();
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.paper.change_page();
+        cx.notify();
+    }
+
+    fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window);
+        if self.list.query.is_empty() {
+            return;
+        }
         self.list.query.clear();
+        self.list.clear();
+        self.wheel = Default::default();
         self.search
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
-        self.dismiss_now(window, cx);
+        cx.notify();
     }
     fn dismiss_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.inspect = None;
@@ -709,7 +773,9 @@ impl Desktop {
         self.motion.closing = None;
         self.form = None;
         self.source_edit = None;
+        self.refreshing = None;
         self.details = None;
+        self.bt_reselect = None;
         self.detail_files = None;
         self.confirm = None;
         self.sorting = false;
@@ -795,8 +861,7 @@ impl Desktop {
             }
             RowAction::Delete => {
                 self.details = None;
-                self.confirm = Some(ids);
-                self.focus.focus(window);
+                self.ask_delete(ids, window, cx);
             }
             RowAction::Restore => {
                 self.restore(ids, cx);
@@ -804,7 +869,9 @@ impl Desktop {
             }
             RowAction::Copy => {
                 if !task.source.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(task.source));
+                    cx.write_to_clipboard(ClipboardItem::new_string(
+                        crate::model::variant_origin(&task.source).to_owned(),
+                    ));
                     self.message("已复制下载地址", false, cx);
                 }
             }
@@ -824,7 +891,12 @@ impl Desktop {
     }
     fn ask_delete(&mut self, ids: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         if !ids.is_empty() {
+            // Don't show an earlier task's success above a new confirmation.
+            if matches!(self.toast, Some((_, false))) {
+                self.toast = None;
+            }
             self.focus.focus(window);
+            self.erase_files = true;
             self.confirm = Some(ids);
             cx.notify();
         }
@@ -835,7 +907,11 @@ impl Desktop {
         };
         self.dismiss_now(window, cx);
         let action = if self.list.tab == Tab::Trash {
-            Request::Forget(ids)
+            if self.erase_files {
+                Request::Purge(ids)
+            } else {
+                Request::Forget(ids)
+            }
         } else {
             Request::Archive(ids)
         };
@@ -849,7 +925,7 @@ impl Desktop {
         }
         let mods = &event.keystroke.modifiers;
         let ctrl = mods.control || mods.platform;
-        if self.magnet_key(key, ctrl, window, cx) {
+        if self.reselect_key(key, ctrl, window, cx) || self.magnet_key(key, ctrl, window, cx) {
             return;
         }
         if self.showing_appearance()
@@ -872,12 +948,20 @@ impl Desktop {
                 // Keep the task draft open.
             } else if self.modal() || self.sorting {
                 self.dismiss(window, cx);
+            } else if self.paper.recall() {
+                self.clock.after_input(window);
             } else if editing || !self.list.query.is_empty() {
-                self.set_tab(self.list.tab, window, cx);
+                self.clear_search(window, cx);
             } else {
                 self.list.clear();
             }
         } else if self.modal() {
+            if !editing && key == "space" && self.confirm.is_some() && self.list.tab == Tab::Trash {
+                self.erase_files = !self.erase_files;
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
             if self.offer_key(key, ctrl, window, cx) {
                 return;
             }
