@@ -285,10 +285,10 @@ final class Home extends BaseAdapter {
             String advice = hold == null ? task.detail : hold.advice;
             label(detail, advice);
             detail.setVisibility(advice.isEmpty() ? View.GONE : View.VISIBLE);
-            detail.setTextColor(active ? MUTED : RED);
+            detail.setTextColor(active || task.complete() ? MUTED : RED);
             forget.setVisibility(active ? View.GONE : View.VISIBLE);
             forget.setContentDescription("移除记录，" + task.name);
-            action.setText(task.complete() ? "打开" : !active ? "重试"
+            action.setText(task.folderOnly() ? "查看下载目录" : task.complete() ? "打开" : !active ? "重试"
                     : task.legacyTransfer() ? "在系统中管理" : !task.canCancel() ? task.status()
                     : task.state == Downloads.SAVING ? "取消保存" : "取消下载");
             ui.enabled(action, task.canCancel());

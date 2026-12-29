@@ -1,6 +1,8 @@
 # 在 Microsoft Edge 加载项商店发布 Paperwing
 
-Paperwing Download Manager 将用户选中的公开下载链接交给同一台电脑上的 Windows x64 版 Paperwing。商店扩展由 Edge 管理更新，桌面端遵循[独立的签名发布流程](RELEASING.md)。用户手动加载时，仍按[浏览器安装说明](../browser/README.md)操作。
+**使用 Paperwing 下载文件**　Windows x64 正式版已附带免费的 Edge 和 Chrome 扩展。请按[浏览器安装说明](../browser/README.md)手动加载，连接同一台电脑上的 Paperwing。Linux、macOS、手机和平板请先查看[试用指南](PLATFORMS.md)。
+
+以下步骤供发布者准备桌面 Edge 商店包。测试包中的商店 ZIP 仅供审核准备。商店扩展由 Edge 管理更新，桌面端遵循[独立的签名发布流程](RELEASING.md)。
 
 ## 构建商店 ZIP
 
@@ -20,7 +22,7 @@ Get-FileHash .\dist\edge\Paperwing-Edge-*.zip -Algorithm SHA256
 1. 在 [Microsoft Partner Center](https://partner.microsoft.com/dashboard/microsoftedge/public/login) 使用发布者账号创建扩展，上传商店 ZIP 并保存草稿。首次发布前核对[开发者政策](https://learn.microsoft.com/zh-cn/legal/microsoft-edge/extensions/developer-policies)及[发布流程](https://learn.microsoft.com/zh-cn/microsoft-edge/extensions/publish/publish-extension)。
 2. 从官方渠道确认该产品的浏览器扩展 ID。商店签名可能改变 ID，详见[微软本机消息文档](https://learn.microsoft.com/zh-cn/microsoft-edge/extensions/developer-guide/native-messaging)。本地解压目录生成的 ID、产品编号和开发者账号 ID 都不能用来代替。若后台尚未提供可验证的扩展 ID，先保留草稿，联系微软确认获取方式。
 3. 将核实的 32 位小写扩展 ID（仅 `a` 到 `p`）单独写入 [browser/edge-store-id.txt](../browser/edge-store-id.txt)，保存为 UTF-8 无 BOM。不附带协议头、斜杠或注释。未取得 ID 时请保持此文件为空，此时桌面端只信任随包扩展。
-4. 重新构建桌面端。Rust 在编译时读取该文件，并在本机消息入口校验精确来源。`package-windows.ps1` 在打包时检查程序并将 ID 写入随包的 `register.ps1`。运行时编辑注册清单无法向程序新增可信来源。不要使用通配符。
+4. 重新构建桌面端，让程序按完整的扩展 ID 验证来源。`package-windows.ps1` 在打包时检查程序并将 ID 写入随包的 `register.ps1`。运行时编辑注册清单无法向程序新增可信来源。不要使用通配符。
 5. 从空白 Edge 配置验证桌面端「设置 → 浏览器扩展 → 注册连接」。从旧注册升级时，选择「更新连接」。如果有其他目录的程序占用，先用原程序移除注册。保留一个启用的扩展副本，点击「重新检测」。确认商店来源与手动加载来源可以分别工作，未知来源被拒绝。
 
 ```powershell

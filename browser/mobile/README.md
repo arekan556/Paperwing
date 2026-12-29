@@ -1,5 +1,7 @@
 # Paperwing 手机浏览器扩展
 
+[手机与平板使用指南](../../docs/PLATFORMS.md) · [移动端隐私说明](../../mobile/PRIVACY.md)
+
 在手机上打开普通 HTTPS 网页，点浏览器的 **Paperwing** 扩展。勾选本页文件，或点 **粘贴链接**，每行输入一个公开的 HTTPS 地址。可按文件名或域名筛选，点行末箭头核对完整地址。**全选结果** 只作用于当前列表，**只看已选** 可复核发送范围。每次最多 20 条。
 
 | 平台 | 点击后的操作 | 安装与发布 |
@@ -9,6 +11,8 @@
 | Android / iOS 上的 Edge | 同样使用 **打开 Paperwing**，也可复制或分享。 | 独立移动候选包，需验证目标渠道和真机兼容性。[Microsoft 的接口表](https://learn.microsoft.com/en-us/microsoft-edge/extensions-chromium/developer-guide/api-support) 列出了 Android 的相关接口，未据此认定 iOS 可安装。 |
 
 运行时无需电脑。扩展不自动下载。没有打开应用时，点 **复制**，打开本机 Paperwing 再粘贴。也可点 **分享**，在系统面板里选择接收应用。浏览器无法使用这两项功能时，弹窗会显示可手动复制的文本。仅在信任接收应用时分享。
+
+在 Android 15 模拟器的 Mozilla GeckoView 示例浏览器中，扩展能列出网页资源，已验证选中两项后复制到 Paperwing 并完成下载。该环境中直接唤起应用没有成功。正式版 Firefox 和手机 Edge 的表现还需要独立验证。
 
 ## 权限与隐私
 

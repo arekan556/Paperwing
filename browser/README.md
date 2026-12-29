@@ -1,10 +1,12 @@
-# Paperwing 浏览器扩展 1.0
+# Paperwing 浏览器扩展
 
-适用于 Windows x64 上的 Chromium 版 Microsoft Edge 和 Chrome 106 及以上版本。扩展把你选中的链接发送给本机的 Paperwing，首次使用需要手动连接。
+本页介绍 Windows x64 正式版与桌面 Microsoft Edge（Chromium 版）、Chrome 106 及以上版本的连接方法。扩展把你选中的链接交给同一台电脑上的 Paperwing，确认后才会添加任务。
 
-**当前公开下载的是手动加载版。** 桌面包自带的扩展和独立 ZIP 任选其一。请勿在同一浏览器配置中同时启用手动加载版和商店版，以免重复弹窗或重复接管。下方的加载、扩展 ID 和更新步骤适用于手动加载版。
+**扩展可免费手动加载。** 桌面包自带的扩展和独立 ZIP 任选其一。请勿在同一浏览器配置中同时启用手动加载版和商店版，以免重复弹窗或重复接管。下方的加载、扩展 ID 和更新步骤适用于手动加载版。
 
-[桌面便携包](https://github.com/arekan556/Paperwing/releases/download/v1.0.0/Paperwing-Windows-x64.zip) 已含扩展。若只需更新扩展，可单独下载 [Paperwing-Extension.zip](https://github.com/arekan556/Paperwing/releases/download/v1.0.0/Paperwing-Extension.zip)。核对 [SHA256SUMS.txt](https://github.com/arekan556/Paperwing/releases/download/v1.0.0/SHA256SUMS.txt) 中与下载文件同名的一行。扩展需要本机桌面程序才能发送链接。
+Linux 和 macOS 测试版请使用各自桌面包内的扩展。手机和平板可直接从系统分享菜单把链接交给本机的 Paperwing，无需连接电脑。详见[其他平台试用指南](https://github.com/arekan556/Paperwing/blob/test/paperwing-platforms/docs/PLATFORMS.md)。
+
+[Windows 便携包](https://github.com/arekan556/Paperwing/releases/latest/download/Paperwing-Windows-x64.zip) 已含扩展。若只需更新扩展，可单独下载 [Paperwing-Extension.zip](https://github.com/arekan556/Paperwing/releases/latest/download/Paperwing-Extension.zip)。核对 [SHA256SUMS.txt](https://github.com/arekan556/Paperwing/releases/latest/download/SHA256SUMS.txt) 中与下载文件同名的一行。
 
 ## 从旧版升级
 

@@ -132,7 +132,10 @@ struct HomeView: View {
             Image("Paperwing").resizable().scaledToFit()
                 .frame(width: 46, height: 46)
                 .accessibilityHidden(true)
-            Text("Paperwing").font(.title2.weight(.bold)).foregroundStyle(Color.wingBlue)
+            Image("Wordmark").renderingMode(.template).resizable().scaledToFit()
+                .frame(width: 134, height: 33)
+                .foregroundStyle(Color.primary)
+                .accessibilityLabel("Paperwing")
                 .accessibilityAddTraits(.isHeader)
         }
     }
@@ -219,8 +222,14 @@ struct HomeView: View {
         Text("下载任务").font(.title2.bold()).accessibilityAddTraits(.isHeader)
         if downloads.records.isEmpty {
             VStack(spacing: 14) {
-                Image("Paperwing").resizable().scaledToFit().frame(width: 126, height: 126)
-                    .accessibilityHidden(true)
+                ZStack {
+                    Image("InboxBack").resizable().scaledToFit()
+                    Image("InboxLetter").resizable().scaledToFit()
+                    Image("InboxFront").resizable().scaledToFit()
+                }
+                .frame(width: 104, height: 104)
+                .shadow(color: Color.blue.opacity(0.12), radius: 10, y: 8)
+                .accessibilityHidden(true)
                 Text("从一个链接开始").font(.title3.bold())
                 Text("粘贴一条或多条 HTTPS 文件直链。\n勾选确认后，就能在这里查看进度。")
                     .multilineTextAlignment(.center).foregroundStyle(.secondary)

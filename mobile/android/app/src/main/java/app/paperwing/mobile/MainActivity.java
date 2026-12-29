@@ -349,7 +349,7 @@ public final class MainActivity extends Activity {
     }
 
     void act(Downloads.Task task) {
-        if (task.legacyTransfer()) {
+        if (task.legacyTransfer() || task.folderOnly()) {
             folder();
         } else if (task.active()) {
             if (!task.canCancel()) return;

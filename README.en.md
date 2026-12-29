@@ -3,7 +3,7 @@
 </p>
 <h1 align="center">Paperwing</h1>
 <p align="center">
-  A portable download manager for Windows.<br>Manage web downloads, magnets and torrents in one place. Save files locally without an account.
+  Paperwing saves downloads on your device without an account.<br>The portable Windows release manages web downloads, magnets and torrents in one place.
 </p>
 <p align="center">
   <a href="PORTABLE.md"><img src="https://img.shields.io/badge/Windows-x64-0078D4" alt="Windows x64"></a>
@@ -21,6 +21,8 @@
   <a href="https://github.com/arekan556/Paperwing/releases/latest/download/Paperwing-Extension.zip">Edge / Chrome extension</a>　·　
   <a href="https://github.com/arekan556/Paperwing/releases/latest/download/SHA256SUMS.txt">SHA-256 checksums</a>
 </p>
+
+**Other platforms are in testing.** See the [Linux, macOS, Android, iPhone and iPad preview guide](docs/PLATFORMS.en.md) for available builds and installation limits. The mobile apps download public HTTPS file links directly on your device without a computer. The instructions below cover the Windows release.
 
 ![Paperwing showing five sample downloads, with two running, one paused and two completed](docs/images/downloads.png)
 
@@ -73,7 +75,7 @@
 
 ## Connect Edge or Chrome
 
-The desktop app works on its own. To send links from your browser, **load the current public extension manually** and connect it to Paperwing on the same PC. To avoid duplicate handoffs, never enable both the unpacked and store versions in the same browser profile.
+The desktop app works on its own. To send links from your browser, **load the free bundled extension manually** and connect it to Paperwing on the same PC. To avoid duplicate handoffs, never enable both the unpacked and store versions in the same browser profile.
 
 1. In Paperwing, open **设置 → 浏览器扩展** (Settings → Browser extension). Find your browser, click **注册连接** (Register connection), then **打开扩展目录** (Open extension folder).
 2. Open `edge://extensions/` or `chrome://extensions/`, enable Developer mode and choose **Load unpacked**. Select the folder you just opened. If you downloaded the separate extension ZIP, extract it and select the folder containing `manifest.json`.

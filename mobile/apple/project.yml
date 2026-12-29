@@ -71,6 +71,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: $(PAPERWING_BUNDLE_ID).safari
         INFOPLIST_FILE: SafariExtension/Info.plist
         CODE_SIGN_ENTITLEMENTS: SafariExtension/PaperwingSafari.entitlements
+        COMPRESS_PNG_FILES: NO
         APPLICATION_EXTENSION_API_ONLY: YES
         SKIP_INSTALL: YES
     dependencies:

@@ -92,6 +92,10 @@ final class Downloads extends SQLiteOpenHelper {
             return state == STATUS_SUCCESSFUL;
         }
 
+        boolean folderOnly() {
+            return complete() && destination.startsWith("file://");
+        }
+
         boolean waiting() {
             return state == STATUS_PENDING || state == STATUS_PAUSED;
         }
@@ -200,6 +204,18 @@ final class Downloads extends SQLiteOpenHelper {
     }
 
     private boolean present(Task task) {
+        if (task.folderOnly()) {
+            // Storage can be offline or permission may have changed. Only a
+            // verified absence is sufficient to turn a saved item into a failure.
+            if (!Environment.MEDIA_MOUNTED.equals(Environment.getExternalStorageState())) return true;
+            String path = Uri.parse(task.destination).getPath();
+            if (path == null) return true;
+            try {
+                return !java.nio.file.Files.notExists(new File(path).toPath());
+            } catch (SecurityException unavailable) {
+                return true;
+            }
+        }
         // Reading just the row avoids reopening a large collection of files on resume.
         try (Cursor rows = app.getContentResolver().query(Uri.parse(task.destination),
                 new String[]{"_id"}, null, null, null)) {
@@ -389,9 +405,9 @@ final class Downloads extends SQLiteOpenHelper {
     private void finish(Task task, Uri result, String name) {
         task.state = STATUS_SUCCESSFUL;
         task.downloaded = task.total;
-        task.detail = "";
         task.name = name;
         task.destination = result.toString();
+        task.detail = task.folderOnly() ? "文件已保存在下载 / Paperwing，系统下载列表未能登记。" : "";
         persist(task);
         release(task);
     }
@@ -572,6 +588,7 @@ final class Downloads extends SQLiteOpenHelper {
         Task task = rows.get(0);
         Uri uri = task.destination.isEmpty() ? manager.getUriForDownloadedFile(id)
                 : Uri.parse(task.destination);
+        if (task.folderOnly()) return new Intent(DownloadManager.ACTION_VIEW_DOWNLOADS);
         String mime = uri == null ? null : app.getContentResolver().getType(uri);
         String error = checkFile(uri, mime);
         if (!error.isEmpty()) {

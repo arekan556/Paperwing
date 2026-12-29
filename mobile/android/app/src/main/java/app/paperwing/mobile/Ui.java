@@ -4,10 +4,8 @@ import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.DashPathEffect;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
-import android.graphics.Path;
 import android.graphics.RadialGradient;
 import android.graphics.Shader;
 import android.graphics.Typeface;
@@ -15,7 +13,6 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.text.Layout;
-import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
@@ -182,13 +179,14 @@ final class Ui {
     LinearLayout brand(View.OnClickListener folder, View.OnClickListener about) {
         LinearLayout row = box(true);
         row.addView(image(R.drawable.paperwing), dp(44), dp(44));
-        TextView brand = text("Paperwing", 25, INK, true);
-        brand.setSingleLine();
-        brand.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
-        brand.setTypeface(Typeface.create(Typeface.SERIF, Typeface.BOLD_ITALIC));
-        brand.setAutoSizeTextTypeUniformWithConfiguration(14, 26, 1, TypedValue.COMPLEX_UNIT_SP);
-        brand.setPadding(dp(6), 0, dp(6), 0);
-        row.addView(brand, params(0, dp(50), 1));
+        ImageView brand = image(R.drawable.wordmark);
+        brand.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        brand.setContentDescription("Paperwing");
+        brand.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        LinearLayout name = box(true);
+        name.setPadding(dp(6), 0, dp(6), 0);
+        name.addView(brand, params(WRAP_CONTENT, dp(40), 0));
+        row.addView(name, params(0, dp(50), 1));
         row.addView(icon(R.drawable.ic_folder, "打开系统下载目录", folder));
         LinearLayout.LayoutParams lp = params(WRAP_CONTENT, WRAP_CONTENT, 0);
         lp.setMarginStart(dp(8));
@@ -224,38 +222,10 @@ final class Ui {
         };
     }
 
-    /** Paperwing's letter tray and bird, connected by a dotted flight path. */
     View illustration() {
-        return new View(context) {
-            private final Drawable inbox = context.getDrawable(R.drawable.inbox);
-            private final Drawable bird = context.getDrawable(R.drawable.paperwing);
-            private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
-            private final Path path = new Path();
-            {
-                setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-                stroke.setStyle(Paint.Style.STROKE);
-                stroke.setColor(0x8880ACF9);
-                stroke.setStrokeWidth(1.8f);
-                stroke.setStrokeCap(Paint.Cap.ROUND);
-                stroke.setPathEffect(new DashPathEffect(new float[]{3, 6}, 0));
-                path.moveTo(73, 84);
-                path.cubicTo(3, 57, 75, -6, 99, 43);
-                path.cubicTo(110, 68, 73, 62, 99, 36);
-                path.cubicTo(113, 21, 137, 21, 150, 28);
-            }
-
-            @Override protected void onDraw(Canvas c) {
-                float scale = Math.min(getWidth() / 225f, getHeight() / 168f);
-                c.save();
-                c.translate((getWidth() - scale * 225) / 2, (getHeight() - scale * 168) / 2);
-                c.scale(scale, scale);
-                c.drawPath(path, stroke);
-                inbox.setBounds(62, 48, 163, 149);
-                inbox.draw(c);
-                bird.setBounds(148, 2, 201, 55);
-                bird.draw(c);
-                c.restore();
-            }
-        };
+        ImageView art = image(R.drawable.inbox);
+        art.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        art.setPadding(0, dp(24), 0, dp(28));
+        return art;
     }
 }

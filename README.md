@@ -3,7 +3,7 @@
 </p>
 <h1 align="center">Paperwing</h1>
 <p align="center">
-  Paperwing 是一款免安装的 Windows 下载器。<br>集中管理网页下载、磁力链接和 BT 种子，无需登录，文件直接保存到本地。
+  Paperwing 把下载的文件直接存到本机，无需登录。<br>Windows 正式版免安装，可集中管理网页下载、磁力链接和 BT 种子。
 </p>
 <p align="center">
   <a href="PORTABLE.md"><img src="https://img.shields.io/badge/Windows-x64-0078D4" alt="Windows x64"></a>
@@ -21,6 +21,8 @@
   <a href="https://github.com/arekan556/Paperwing/releases/latest/download/Paperwing-Extension.zip">单独下载 Edge / Chrome 扩展</a>　·　
   <a href="https://github.com/arekan556/Paperwing/releases/latest/download/SHA256SUMS.txt">SHA-256 校验值</a>
 </p>
+
+**其他平台正在测试。** 查看 [Linux、macOS、Android、iPhone 和 iPad 试用指南](docs/PLATFORMS.md)，了解可用的测试包和安装限制。移动端可独立下载公开 HTTPS 文件直链，无需电脑。下文介绍 Windows 正式版。
 
 ![Paperwing 全部任务列表，两个示例文件正在下载，一个已暂停，两个已完成](docs/images/downloads.png)
 
@@ -73,7 +75,7 @@
 
 ## 连接 Edge 或 Chrome
 
-桌面端可以独立使用。要从浏览器发送链接，请安装当前公开下载的**手动加载版**扩展，并连接本机的 Paperwing。为避免重复接管，请勿在同一浏览器配置中同时启用手动加载版和商店版。
+桌面端可以独立使用。要从浏览器发送链接，请手动加载随包提供的免费扩展，并连接本机的 Paperwing。为避免重复接管，请勿在同一浏览器配置中同时启用手动加载版和商店版。
 
 1. 在 Paperwing 的 **设置 → 浏览器扩展** 中找到对应浏览器，点 **注册连接**，再点 **打开扩展目录**。
 2. 打开 `edge://extensions/` 或 `chrome://extensions/`，开启开发人员模式，选择 **加载已解压的扩展**。使用桌面包时选中刚打开的文件夹。单独下载扩展 ZIP 时，选中解压后直接包含 `manifest.json` 的文件夹。

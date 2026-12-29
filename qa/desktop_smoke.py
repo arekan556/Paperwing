@@ -178,7 +178,7 @@ class Client:
     def snap(self,label):
         self.post(0x200,0,(135<<16)+485)
         sp.run(["pwsh","-NoProfile","-File",str(HERE/"gui-test.ps1"),"-Picture",label,
-                "-OutputFolder",str(ARTIFACTS),"-AppID",str(self.proc.pid),"-Delay","180"],check=True)
+                "-OutputFolder",str(ARTIFACTS),"-AppID",str(self.proc.pid),"-WindowHandle",str(self.h),"-Delay","180"],check=True)
     def close(self):
         if self.proc is None:return
         if self.proc.poll() is None:

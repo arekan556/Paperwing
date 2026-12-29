@@ -119,11 +119,21 @@ final class Publication implements Closeable {
             return destination;
         }
         DownloadManager manager = app.getSystemService(DownloadManager.class);
-        long publicId = manager.addCompletedDownload(name, "Paperwing", true, mime,
-                destination.getPath(), size, false);
-        Uri result = manager.getUriForDownloadedFile(publicId);
-        if (result == null) throw new Rejected("文件已保存，无法登记，请查看下载目录");
-        return result;
+        // Android 8 and 9 reject hidden completed rows without the additional
+        // DOWNLOAD_WITHOUT_NOTIFICATION permission. Use a normal completion notification.
+        try {
+            long publicId = manager.addCompletedDownload(name, "Paperwing", true, mime,
+                    destination.getPath(), size, true);
+            if (publicId >= 0) {
+                Uri result = manager.getUriForDownloadedFile(publicId);
+                if (result != null && "content".equals(result.getScheme())) return result;
+            }
+        } catch (RuntimeException unavailable) {
+            // The file has already been written and closed. A secondary index
+            // failure must not start another network transfer or overwrite it.
+        }
+        // Internal location only. A file URI must never leave the application.
+        return destination;
     }
 
     @Override public void close() {

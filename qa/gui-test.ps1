@@ -1,4 +1,4 @@
-﻿param([string]$Picture='window',[int]$Delay=450,[Parameter(Mandatory)][int]$AppID,[Parameter(Mandatory)][string]$OutputFolder)
+﻿param([string]$Picture='window',[int]$Delay=450,[Parameter(Mandatory)][int]$AppID,[Parameter(Mandatory)][string]$OutputFolder,[long]$WindowHandle=0)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Drawing
 Add-Type -TypeDefinition @'
@@ -10,13 +10,20 @@ public static class PeregrineGuiTest {
     [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out Rect bounds, int size);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr dc, uint flags);
     [DllImport("user32.dll")] public static extern int GetDpiForWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hwnd, System.Text.StringBuilder text, int count);
     [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
 }
 '@
 $null=[PeregrineGuiTest]::SetThreadDpiAwarenessContext(-4)
-$p=Get-Process -Id $AppID
-if($p.MainWindowTitle -ne 'Paperwing'){throw 'Unexpected test window'}
-$h=$p.MainWindowHandle
+# Verify the exact window discovered by the QA client on its isolated desktop.
+$h=if($WindowHandle){[IntPtr]$WindowHandle}else{(Get-Process -Id $AppID).MainWindowHandle}
+$owner=[uint32]0
+$title=[Text.StringBuilder]::new(260)
+if($h -eq [IntPtr]::Zero -or ![PeregrineGuiTest]::GetWindowThreadProcessId($h,[ref]$owner) -or $owner -ne $AppID -or
+    ![PeregrineGuiTest]::GetWindowText($h,$title,$title.Capacity) -or $title.ToString() -cne 'Paperwing'){
+    throw 'Unexpected test window'
+}
 $rect=[PeregrineGuiTest+Rect]::new()
 $null=[PeregrineGuiTest]::GetWindowRect($h,[ref]$rect)
 $w=$rect.Right-$rect.Left; $height=$rect.Bottom-$rect.Top
