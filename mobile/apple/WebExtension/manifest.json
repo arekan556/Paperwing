@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "Paperwing",
+  "version": "1.0.0",
+  "description": "在本页选择公开 HTTPS 文件链接，保存到同一台设备的 Paperwing，打开 App 确认后再下载。",
+  "browser_specific_settings": {
+    "safari": { "strict_min_version": "16.0" }
+  },
+  "permissions": ["activeTab", "scripting", "nativeMessaging"],
+  "action": {
+    "default_title": "用 Paperwing 选择文件",
+    "default_popup": "popup.html",
+    "default_icon": { "16": "icon16.png", "32": "icon32.png", "48": "icon48.png" }
+  },
+  "icons": { "16": "icon16.png", "32": "icon32.png", "48": "icon48.png", "128": "icon128.png" },
+  "content_security_policy": {
+    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'"
+  }
+}

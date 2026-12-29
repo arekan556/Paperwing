@@ -4,6 +4,42 @@ const MAX_BYTES = 128 * 1024;
 
 export class LinkError extends Error {}
 
+// Keep platform detection local. The popup, context menus and download worker
+// share one check per runtime, including while the first query is in flight.
+const desktopChecks = new WeakMap();
+
+async function detectDesktop(runtime) {
+  if (typeof runtime.sendNativeMessage !== "function") return false;
+  const nav = globalThis.navigator;
+  const hints = nav?.userAgentData;
+  const agent = nav?.userAgent || "";
+  // Android tablets can report Linux, and iPad desktop mode can report Mac.
+  if (hints?.mobile || /Android|iOS|Chrome OS|Fuchsia/i.test(hints?.platform) ||
+      /Android|iPhone|iPad|iPod|Mobile|CrOS|Fuchsia/i.test(agent) ||
+      /^Mac/.test(nav?.platform) && nav.maxTouchPoints > 1) return false;
+  try {
+    const platform = await runtime.getPlatformInfo?.();
+    // Browser process bitness does not determine whether Windows runs x64 apps.
+    if (platform?.os) return ["win", "mac", "linux"].includes(platform.os);
+  } catch { /* Older or restricted runtimes may only expose navigator. */ }
+  const name = hints?.platform || nav?.platform;
+  return name ? /^(?:Windows|Win32|Win64|macOS|MacIntel|MacARM|Linux(?: .*)?)$/i.test(name) :
+    /\b(?:Windows NT|Macintosh|Linux)\b/i.test(agent);
+}
+
+// Return the resolved boolean synchronously so a subsequent permission request
+// can still run directly in the original click handler.
+export function desktopAvailable(runtime) {
+  if (!desktopChecks.has(runtime)) {
+    const pending = detectDesktop(runtime).then(allowed => {
+      desktopChecks.set(runtime, allowed);
+      return allowed;
+    });
+    desktopChecks.set(runtime, pending);
+  }
+  return desktopChecks.get(runtime);
+}
+
 // Use the injected parser in explicit-link mode so a pasted URL and a scanned
 // URL agree on protocols, credentials, trackers and public addresses.
 export function inspectLink(value) {
@@ -33,6 +69,8 @@ export function prepare(input) {
 }
 
 export async function nativeRequest(runtime, message, { clock = globalThis, onLateReply } = {}) {
+  const desktop = desktopAvailable(runtime);
+  if (desktop !== true && !await desktop) throw new LinkError("当前设备不支持连接 Paperwing 桌面端。");
   let timer;
   try {
     const response = Promise.resolve(runtime.sendNativeMessage(HOST, message));

@@ -1,6 +1,7 @@
 {
   "extensionName": { "message": "Paperwing Download Manager" },
-  "extensionDescription": { "message": "把网页链接发送到 Windows x64 的 Paperwing 桌面端。可筛选页面资源、批量选择文件，按需开启下载接管。" },
-  "requiresWindows": { "message": "发送链接和接管下载需要 Windows x64 版 Paperwing 桌面端。当前设备仍可查看页面资源。" },
-  "setupHelp": { "message": "请启动 Windows x64 版 Paperwing，在「设置 → 浏览器扩展」中注册或更新 Edge 连接，再点「重新检测」。" }
+  "extensionDescription": { "message": "发送链接和接管下载需要对应系统的 Paperwing 桌面端。Windows x64 版可用，macOS 和 Linux 版尚未全面公开。" },
+  "requiresDesktop": { "message": "发送和接管下载需要对应系统的 Paperwing 桌面端。Windows x64 版可用，macOS 和 Linux 版尚未全面公开。当前设备仍可查看页面资源。" },
+  "upgradeHelp": { "message": "桌面端版本不兼容，请更新对应系统的 Paperwing 桌面端，再点「重新检测」。" },
+  "setupHelp": { "message": "Windows x64 版可用，macOS 和 Linux 版尚未全面公开。请在对应桌面端的「设置 → 浏览器扩展」中为当前用户注册或更新 Edge 或 Chrome 连接，再点「重新检测」。" }
 }

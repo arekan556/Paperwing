@@ -34,13 +34,18 @@ class StorePackage(unittest.TestCase):
                 self.assertEqual(m["action"]["default_title"], m["name"])
                 self.assertEqual(m["permissions"], json.loads(before)["permissions"])
                 self.assertEqual(m["optional_permissions"], ["downloads", "webRequest"])
+                self.assertEqual(m["optional_host_permissions"], json.loads(before)["optional_host_permissions"])
+                self.assertEqual(m["incognito"], "not_allowed")
                 self.assertTrue({"key", "update_url", "host_permissions", "content_scripts"}.isdisjoint(m))
                 for lang in ("zh_CN", "en"):
                     desc = json.loads(z.read(f"_locales/{lang}/messages.json"))
                     self.assertEqual(desc["extensionName"]["message"], "Paperwing Download Manager")
-                    self.assertIn("Windows x64", desc["extensionDescription"]["message"])
                     self.assertLessEqual(len(desc["extensionDescription"]["message"]), 132)
-                    self.assertIn("Windows x64", desc["setupHelp"]["message"])
+                    for key in ("extensionDescription", "requiresDesktop", "setupHelp"):
+                        for platform in ("Windows x64", "macOS", "Linux"):
+                            self.assertIn(platform, desc[key]["message"])
+                    for browser in ("Edge", "Chrome"):
+                        self.assertIn(browser, desc["setupHelp"]["message"])
                 for name in z.namelist():
                     if name == "manifest.json":
                         continue

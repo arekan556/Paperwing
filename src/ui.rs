@@ -21,6 +21,7 @@ mod rows;
 mod scroll;
 mod shell;
 mod source;
+#[cfg(windows)]
 mod updater;
 mod verify;
 
@@ -46,6 +47,15 @@ const LINE: u32 = 0xe8eef8;
 const RED: u32 = 0xdc4657;
 const PALE: u32 = 0xebf1ff;
 const WHITE: u32 = 0xffffff;
+const SHORTCUT_KEY: &str = if cfg!(target_os = "macos") {
+    "Cmd"
+} else {
+    "Ctrl"
+};
+
+fn shortcut_pressed(modifiers: &Modifiers) -> bool {
+    modifiers.secondary() || (cfg!(windows) && modifiers.platform)
+}
 
 fn row() -> Div {
     div().flex().flex_row().items_center()
@@ -181,8 +191,10 @@ pub(crate) struct Desktop {
     inspect: Option<inspect::Editor>,
     verifier: Option<verify::Editor>,
     profile: PathBuf,
+    #[cfg(windows)]
     awake: crate::system::Awake,
     options: Option<options::Editor>,
+    #[cfg(windows)]
     updater: updater::Controller,
     appearance: Option<appearance::Editor>,
     paper: paper::Scene,
@@ -203,8 +215,7 @@ pub(crate) struct Desktop {
     details: Option<String>,
     bt_reselect: Option<forms::Reselect>,
     detail_files: Option<(String, Option<crate::engine::bt::detail::Info>)>,
-    confirm: Option<Vec<String>>,
-    erase_files: bool,
+    confirm: Option<panels::DeletePrompt>,
     online: bool,
     busy: bool,
     configuring: bool,
@@ -267,6 +278,7 @@ impl Desktop {
             .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
+                #[cfg(windows)]
                 this.updater.interrupt_idle();
                 this.motion.allowed = motion::system_motion();
             } else {
@@ -319,6 +331,7 @@ impl Desktop {
                         }
                         if tick.is_multiple_of(5) {
                             this.refresh_capture(window, cx);
+                            #[cfg(windows)]
                             this.refresh_update(window, cx);
                         }
                         // A stalled engine can stop producing changed snapshots.
@@ -349,8 +362,10 @@ impl Desktop {
             inspect: None,
             verifier: None,
             profile,
+            #[cfg(windows)]
             awake: Default::default(),
             options: None,
+            #[cfg(windows)]
             updater: Default::default(),
             capture: None,
             appearance: None,
@@ -375,7 +390,6 @@ impl Desktop {
             bt_reselect: None,
             detail_files: None,
             confirm: None,
-            erase_files: true,
             form: None,
             fault: None,
             toast: None,
@@ -476,6 +490,7 @@ impl Desktop {
                 #[cfg(windows)]
                 let clipboard_changed = view.settings().extra.system.clipboard_links
                     != self.store.settings().extra.system.clipboard_links;
+                #[cfg(windows)]
                 if view.settings().extra.updates != self.store.settings().extra.updates {
                     self.revoke_background_update(cx);
                 }
@@ -488,8 +503,9 @@ impl Desktop {
                 let changes = self.sounds.observe(
                     self.store.tasks(),
                     self.online,
-                    self.store.sounds_enabled(),
+                    cfg!(windows) && self.store.sounds_enabled(),
                 );
+                #[cfg(windows)]
                 self.update_power(cx);
                 if changes.complete > 0 {
                     self.deliver(Tab::Finished, window);
@@ -508,21 +524,23 @@ impl Desktop {
                         self.message(e.to_string(), true, cx);
                     }
                 }
-                #[cfg(not(windows))]
-                let _ = changes;
                 self.refresh_rates(std::time::Instant::now());
                 self.list.reconcile(self.store.tasks());
             }
             Update::Ready => {
                 self.online = true;
                 self.fault = None;
-                self.update_power(cx);
-                crate::update::install::confirm();
-                self.check_on_startup(cx);
+                #[cfg(windows)]
+                {
+                    self.update_power(cx);
+                    crate::update::install::confirm();
+                    self.check_on_startup(cx);
+                }
             }
             Update::Offline(error) => {
                 self.online = false;
                 self.rates = Default::default();
+                #[cfg(windows)]
                 self.update_power(cx);
                 self.busy = false;
                 self.configuring = false;
@@ -676,6 +694,7 @@ impl Desktop {
         );
     }
 
+    #[cfg(windows)]
     fn update_power(&mut self, cx: &mut Context<Self>) {
         let keep = self.online
             && self.store.settings().extra.system.keep_awake
@@ -896,26 +915,16 @@ impl Desktop {
                 self.toast = None;
             }
             self.focus.focus(window);
-            self.erase_files = true;
-            self.confirm = Some(ids);
+            self.confirm = Some(panels::DeletePrompt::new(self.list.tab, ids));
             cx.notify();
         }
     }
     fn confirm_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ids) = self.confirm.take() else {
+        let Some(prompt) = self.confirm.take() else {
             return;
         };
         self.dismiss_now(window, cx);
-        let action = if self.list.tab == Tab::Trash {
-            if self.erase_files {
-                Request::Purge(ids)
-            } else {
-                Request::Forget(ids)
-            }
-        } else {
-            Request::Archive(ids)
-        };
-        self.send(action, cx);
+        self.send(prompt.request(), cx);
     }
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
@@ -924,7 +933,7 @@ impl Desktop {
             return;
         }
         let mods = &event.keystroke.modifiers;
-        let ctrl = mods.control || mods.platform;
+        let ctrl = shortcut_pressed(mods);
         if self.reselect_key(key, ctrl, window, cx) || self.magnet_key(key, ctrl, window, cx) {
             return;
         }
@@ -956,8 +965,12 @@ impl Desktop {
                 self.list.clear();
             }
         } else if self.modal() {
-            if !editing && key == "space" && self.confirm.is_some() && self.list.tab == Tab::Trash {
-                self.erase_files = !self.erase_files;
+            #[cfg(windows)]
+            if !editing
+                && key == "space"
+                && let Some(prompt) = &mut self.confirm
+                && prompt.toggle_files()
+            {
                 cx.stop_propagation();
                 cx.notify();
                 return;
@@ -1000,7 +1013,7 @@ impl Desktop {
             }
         } else if ctrl && key == "a" {
             self.list.toggle_all(self.store.tasks());
-        } else if key == "delete" {
+        } else if key == "delete" || (cfg!(target_os = "macos") && ctrl && key == "backspace") {
             self.ask_delete(self.list.selection(self.store.tasks()), window, cx);
         } else if key == "enter" {
             if let Some(first) = self.list.selection(self.store.tasks()).first() {

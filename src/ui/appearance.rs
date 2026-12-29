@@ -2,6 +2,7 @@
 //! background directly, without touching downloads or committing the profile.
 use super::*;
 use crate::model::Effects;
+#[cfg(windows)]
 use crate::sound::Cue;
 use std::time::Instant;
 
@@ -373,7 +374,7 @@ impl Desktop {
                 row()
                     .justify_center()
                     .h(px(24.))
-                    .font_family("Segoe UI")
+                    .when(cfg!(windows), |d| d.font_family("Segoe UI"))
                     .text_size(px(15.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(0x094cce))
@@ -423,6 +424,7 @@ impl Desktop {
                     }
                 }))
         };
+        #[cfg(windows)]
         let sample = |label: &'static str, cue: Cue| {
             row()
                 .id(label)
@@ -444,7 +446,7 @@ impl Desktop {
                 .child(label)
                 .on_click(move |_, _, _| crate::sound::preview(cue))
         };
-        col()
+        let body = col()
             .px(px(options::GUTTER))
             .pt(px(CARD_TOP))
             .gap(px(16.))
@@ -468,65 +470,80 @@ impl Desktop {
                     .child(
                         row()
                             .justify_between()
-                            .child(endpoint("高斯模糊", 0))
-                            .child(endpoint("液态玻璃", 100)),
+                            .child(endpoint(
+                                if cfg!(windows) {
+                                    "高斯模糊"
+                                } else {
+                                    "低透明度"
+                                },
+                                0,
+                            ))
+                            .child(endpoint(
+                                if cfg!(windows) {
+                                    "液态玻璃"
+                                } else {
+                                    "高透明度"
+                                },
+                                100,
+                            )),
                     ),
-            )
-            .child(
-                group()
-                    .gap(px(15.))
-                    .child(
-                        row()
-                            .id("sound-enabled")
-                            .h(px(24.))
-                            .cursor_pointer()
-                            .gap(px(8.))
-                            .child(icon("speaker", 18., BLUE))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .flex_1()
-                                    .child("下载提示音"),
-                            )
-                            .child(self.switch(a.sounds))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(a) = &mut this.appearance
-                                    && !this.busy
-                                {
-                                    a.sounds = !a.sounds;
-                                    cx.notify();
-                                }
-                            })),
-                    )
-                    .child(
-                        row()
-                            .gap(px(10.))
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(rgb(GRAY))
-                                    .mr(px(5.))
-                                    .child("试听"),
-                            )
-                            .child(sample("完成", Cue::Complete))
-                            .child(sample("失败", Cue::Error)),
-                    ),
-            )
-            .child(
-                group().child(
+            );
+        #[cfg(windows)]
+        let body = body.child(
+            group()
+                .gap(px(15.))
+                .child(
                     row()
-                        .justify_between()
-                        .child(effect("靠近加深蓝色", a.effects.flair, |e| {
-                            &mut e.flair
-                        }))
-                        .child(div().w(px(1.)).h(px(20.)).bg(rgba(0x537ab42d)))
-                        .child(effect("折纸花藤", a.effects.flowers, |e| {
-                            &mut e.flowers
-                        }))
-                        .child(div().w(px(1.)).h(px(20.)).bg(rgba(0x537ab42d)))
-                        .child(effect("界面动效", a.effects.motion, |e| &mut e.motion)),
+                        .id("sound-enabled")
+                        .h(px(24.))
+                        .cursor_pointer()
+                        .gap(px(8.))
+                        .child(icon("speaker", 18., BLUE))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .flex_1()
+                                .child("下载提示音"),
+                        )
+                        .child(self.switch(a.sounds))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(a) = &mut this.appearance
+                                && !this.busy
+                            {
+                                a.sounds = !a.sounds;
+                                cx.notify();
+                            }
+                        })),
+                )
+                .child(
+                    row()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(GRAY))
+                                .mr(px(5.))
+                                .child("试听"),
+                        )
+                        .child(sample("完成", Cue::Complete))
+                        .child(sample("失败", Cue::Error)),
                 ),
-            )
+        );
+        body.child(
+            group().child(
+                row()
+                    .justify_between()
+                    .child(effect("靠近加深蓝色", a.effects.flair, |e| {
+                        &mut e.flair
+                    }))
+                    .child(div().w(px(1.)).h(px(20.)).bg(rgba(0x537ab42d)))
+                    .child(effect("折纸花藤", a.effects.flowers, |e| {
+                        &mut e.flowers
+                    }))
+                    .child(div().w(px(1.)).h(px(20.)).bg(rgba(0x537ab42d)))
+                    .child(effect("界面动效", a.effects.motion, |e| &mut e.motion)),
+            ),
+        )
     }
 
     pub(super) fn appearance_footer(&self, cx: &Context<Self>) -> AnyElement {
@@ -548,7 +565,10 @@ impl Desktop {
                             && !this.busy
                         {
                             a.percent = 50;
-                            a.sounds = true;
+                            #[cfg(windows)]
+                            {
+                                a.sounds = true;
+                            }
                             a.effects = Effects::default();
                             cx.notify();
                         }

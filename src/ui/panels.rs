@@ -143,15 +143,30 @@ fn ed2k_interrupted(raw: &str) -> bool {
 fn failure_reason(raw: &str) -> Option<&'static str> {
     let lower = raw.to_ascii_lowercase();
     let code = system_error(&lower);
+    // Win32 ERROR_ACCESS_DENIED and ERROR_SHARING_VIOLATION have the same
+    // numbers as unrelated I/O and broken-pipe errors on Unix.
+    #[cfg(windows)]
+    let (full, denied) = (code == Some(112), code == Some(5));
+    #[cfg(not(windows))]
+    let (full, denied) = {
+        use std::io::ErrorKind;
+        let kind = code.map(|n| std::io::Error::from_raw_os_error(n as i32).kind());
+        (
+            matches!(
+                kind,
+                Some(ErrorKind::StorageFull | ErrorKind::QuotaExceeded)
+            ),
+            kind == Some(ErrorKind::PermissionDenied),
+        )
+    };
     let has = |patterns: &[&str]| patterns.iter().any(|s| lower.contains(s));
     if ed2k_interrupted(raw) {
         Some("电驴连接提前断开，请稍后重试")
-    } else if code == Some(112) || has(&["no space left on device", "disk is full", "磁盘空间不足"])
-    {
+    } else if full || has(&["no space left on device", "disk is full", "磁盘空间不足"]) {
         Some("磁盘空间不足，请在保存目录所在磁盘腾出空间后重试")
-    } else if code == Some(5) || has(&["access is denied", "permission denied"]) {
+    } else if denied || has(&["access is denied", "permission denied"]) {
         Some("访问被拒绝，请检查文件和目录权限")
-    } else if code == Some(32) || lower.contains("sharing violation") {
+    } else if (cfg!(windows) && code == Some(32)) || lower.contains("sharing violation") {
         Some("文件正被占用，请关闭占用它的程序后重试")
     } else if has(&["timed out", "timeout"]) {
         Some("连接或读取超时，请检查网络后重试")
@@ -479,87 +494,136 @@ fn progress(task: &Task) -> Div {
         .child(bar)
 }
 
-impl Desktop {
-    pub(super) fn confirm_view(&self, ids: &[String], cx: &mut Context<Self>) -> AnyElement {
-        let permanent = self.list.tab == Tab::Trash;
-        let (title, message, label) = if permanent {
-            (
-                format!("永久删除这 {} 个任务？", ids.len()),
-                if self.erase_files {
-                    "任务记录和对应的下载文件将被永久删除，无法还原。"
-                } else {
-                    "只删除任务记录，已下载的文件会保留在原目录。"
-                },
-                if self.erase_files {
-                    "永久删除"
-                } else {
-                    "仅删除记录"
-                },
-            )
-        } else {
-            (
-                format!("将这 {} 个任务移至回收站？", ids.len()),
+// Capture the action along with the IDs. A delayed event must not reinterpret
+// a confirmation using a different tab or a previous prompt's file choice.
+pub(super) struct DeletePrompt {
+    ids: Vec<String>,
+    in_trash: bool,
+    #[cfg(windows)]
+    erase_files: bool,
+}
+
+impl DeletePrompt {
+    pub(super) fn new(tab: Tab, ids: Vec<String>) -> Self {
+        Self {
+            ids,
+            in_trash: tab == Tab::Trash,
+            #[cfg(windows)]
+            erase_files: tab == Tab::Trash,
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn toggle_files(&mut self) -> bool {
+        if self.in_trash {
+            self.erase_files = !self.erase_files;
+        }
+        self.in_trash
+    }
+
+    pub(super) fn request(self) -> Request {
+        if !self.in_trash {
+            return Request::Archive(self.ids);
+        }
+        #[cfg(windows)]
+        if self.erase_files {
+            return Request::Purge(self.ids);
+        }
+        Request::Forget(self.ids)
+    }
+
+    fn labels(&self) -> (String, &'static str, &'static str) {
+        let count = self.ids.len();
+        if !self.in_trash {
+            return (
+                format!("将这 {count} 个任务移至回收站？"),
                 "未完成的下载将停止，临时文件可能被清理。已下载的文件会保留在原目录。",
                 "移至回收站",
+            );
+        }
+        #[cfg(windows)]
+        if self.erase_files {
+            return (
+                format!("永久删除这 {count} 个任务？"),
+                "任务记录和对应的下载文件将被永久删除，无法还原。",
+                "永久删除",
+            );
+        }
+        (
+            if cfg!(windows) {
+                format!("永久删除这 {count} 个任务？")
+            } else {
+                format!("删除这 {count} 条任务记录？")
+            },
+            "只删除任务记录，已下载的文件会保留在原目录。",
+            "仅删除记录",
+        )
+    }
+}
+
+impl Desktop {
+    pub(super) fn confirm_view(&self, prompt: &DeletePrompt, cx: &mut Context<Self>) -> AnyElement {
+        let ids = &prompt.ids;
+        let (title, message, label) = prompt.labels();
+        let body = col()
+            .p(px(24.))
+            .gap(px(10.))
+            .child(panel_title("trash", title, RED))
+            .when_some(
+                ids.first()
+                    .filter(|_| ids.len() == 1)
+                    .and_then(|id| self.store.tasks().iter().find(|task| &task.gid == id)),
+                |el, task| {
+                    el.child(
+                        filename::label("confirm-task", &task.name)
+                            .w_full()
+                            .font_weight(FontWeight::MEDIUM)
+                            .flex_shrink_0(),
+                    )
+                },
             )
-        };
-        floating_panel(426.)
             .child(
-                col()
-                    .p(px(24.))
-                    .gap(px(10.))
-                    .child(panel_title("trash", title, RED))
-                    .when_some(
-                        ids.first()
-                            .filter(|_| ids.len() == 1)
-                            .and_then(|id| self.store.tasks().iter().find(|task| &task.gid == id)),
-                        |el, task| {
-                            el.child(
-                                filename::label("confirm-task", &task.name)
-                                    .w_full()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .flex_shrink_0(),
-                            )
-                        },
-                    )
+                div()
+                    .text_color(rgb(0x586b87))
+                    .text_size(px(13.))
+                    .line_height(px(22.))
+                    .child(message),
+            );
+        #[cfg(windows)]
+        let body = body.when(prompt.in_trash, |body| {
+            body.child(
+                row()
+                    .id("erase-output")
+                    .h(px(34.))
+                    .gap(px(9.))
+                    .text_size(px(14.))
+                    .text_color(rgb(INK))
+                    .cursor_pointer()
                     .child(
-                        div()
-                            .text_color(rgb(0x586b87))
-                            .text_size(px(13.))
-                            .line_height(px(22.))
-                            .child(message),
+                        row()
+                            .size(px(17.))
+                            .justify_center()
+                            .rounded(px(5.))
+                            .border_1()
+                            .border_color(rgb(0x91a8c5))
+                            .bg(rgba(0xffffffcc))
+                            .when(prompt.erase_files, |d| {
+                                d.bg(rgb(BLUE))
+                                    .border_color(rgb(BLUE))
+                                    .child(icon("check", 14., WHITE))
+                            }),
                     )
-                    .when(permanent, |body| {
-                        body.child(
-                            row()
-                                .id("erase-output")
-                                .h(px(34.))
-                                .gap(px(9.))
-                                .text_size(px(14.))
-                                .text_color(rgb(INK))
-                                .cursor_pointer()
-                                .child(
-                                    row()
-                                        .size(px(17.))
-                                        .justify_center()
-                                        .rounded(px(5.))
-                                        .border_1()
-                                        .border_color(rgb(0x91a8c5))
-                                        .bg(rgba(0xffffffcc))
-                                        .when(self.erase_files, |d| {
-                                            d.bg(rgb(BLUE))
-                                                .border_color(rgb(BLUE))
-                                                .child(icon("check", 14., WHITE))
-                                        }),
-                                )
-                                .child("同时删除本地文件")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.erase_files = !this.erase_files;
-                                    cx.notify();
-                                })),
-                        )
-                    }),
+                    .child("同时删除本地文件")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(prompt) = &mut this.confirm {
+                            prompt.toggle_files();
+                            cx.notify();
+                        }
+                    })),
             )
+        });
+        floating_panel(426.)
+            .child(body)
             .child(
                 footer()
                     .child(
@@ -584,9 +648,36 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_RANGES, MAX_SAMPLES, Span, VecDeque, chart_tangent, display_source, error_detail,
-        error_summary, segment_map, speed_points,
+        DeletePrompt, MAX_RANGES, MAX_SAMPLES, Request, Span, Tab, VecDeque, chart_tangent,
+        display_source, error_detail, error_summary, segment_map, speed_points,
     };
+
+    #[test]
+    fn ordinary_delete_only_archives_the_selected_tasks() {
+        let ids = vec!["one".to_owned(), "two".to_owned()];
+        let prompt = DeletePrompt::new(Tab::Finished, ids.clone());
+        assert_eq!(prompt.labels().2, "移至回收站");
+        assert!(matches!(prompt.request(), Request::Archive(items) if items == ids));
+    }
+
+    #[test]
+    fn trash_confirmation_describes_the_request_sent_to_the_worker() {
+        let ids = vec!["one".to_owned(), "two".to_owned()];
+        let prompt = DeletePrompt::new(Tab::Trash, ids.clone());
+        #[cfg(windows)]
+        let prompt = {
+            assert_eq!(prompt.labels().2, "永久删除");
+            assert!(matches!(prompt.request(), Request::Purge(items) if items == ids));
+            let mut fresh = DeletePrompt::new(Tab::Trash, ids.clone());
+            assert!(fresh.toggle_files());
+            fresh
+        };
+        #[cfg(not(windows))]
+        assert_eq!(prompt.labels().0, "删除这 2 条任务记录？");
+        assert!(prompt.labels().1.contains("文件会保留"));
+        assert_eq!(prompt.labels().2, "仅删除记录");
+        assert!(matches!(prompt.request(), Request::Forget(items) if items == ids));
+    }
 
     #[test]
     fn historical_ed2k_eof_never_claims_unverified_progress() {
@@ -607,6 +698,7 @@ mod tests {
         let detail = error_detail(raw);
         assert!(detail.contains("腾出") && detail.contains("重试"));
         assert!(detail.contains("112") && detail.contains("file 0 at offset 2048"));
+        #[cfg(windows)]
         assert!(error_summary("write failed (os error 112)").contains("空间不足"));
         assert!(!error_summary("write failed (os error 1120)").contains("空间不足"));
     }
@@ -617,7 +709,18 @@ mod tests {
         let details = error_detail(raw);
         assert!(details.contains("file 0") && details.contains("112"));
         assert!(!details.contains("hidden") && !details.contains("file.tmp"));
+        #[cfg(windows)]
         assert!(error_summary("write failed: os error 112").contains("空间不足"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_disk_and_pipe_errors_are_not_interpreted_as_win32_codes() {
+        assert!(error_summary("write failed (os error 28)").contains("空间不足"));
+        assert!(error_summary("open failed (os error 13)").contains("权限"));
+        assert!(!error_summary("Input/output error (os error 5)").contains("权限"));
+        assert!(!error_summary("Broken pipe (os error 32)").contains("占用"));
+        assert!(!error_summary("write failed (os error 112)").contains("空间不足"));
     }
 
     #[test]

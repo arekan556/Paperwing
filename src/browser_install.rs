@@ -58,8 +58,8 @@ pub enum Browser {
     Edge,
 }
 
-/// The browser's own HKCU host entry only. Edge may also find Chromium or
-/// Chrome hosts. No registration proves that an extension is loaded.
+/// Only the browser's own user registration, not the extension's load state.
+/// On Windows, Edge may also find Chromium or Chrome hosts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
     Missing,
@@ -129,15 +129,45 @@ fn check_extension(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn extension_dir() -> Result<PathBuf> {
-    let exe = std::env::current_exe()?;
-    let dir = exe
-        .parent()
-        .context("无法定位程序目录")?
-        .join("browser")
-        .join("extension");
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Platform {
+    Windows,
+    MacOs,
+    Linux,
+}
+
+impl Platform {
+    fn current() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::MacOs
+        } else if cfg!(target_os = "linux") {
+            Self::Linux
+        } else {
+            Self::Windows
+        }
+    }
+}
+
+fn extension_dir_for(exe: &Path, platform: Platform) -> Result<PathBuf> {
+    let bin = exe.parent().context("无法定位程序目录")?;
+    let local = bin.join("browser").join("extension");
+    // A damaged portable installation must not silently fall back to another
+    // copy. Only search the system package layout when the local dir is absent.
+    let dir = match (platform, bin.parent()) {
+        (Platform::MacOs, Some(contents)) if bin.ends_with("MacOS") => {
+            contents.join("Resources/browser/extension")
+        }
+        (Platform::Linux, Some(prefix)) if !local.try_exists()? => {
+            prefix.join("share/paperwing/browser/extension")
+        }
+        _ => local,
+    };
     check_extension(&dir)?;
     Ok(dir)
+}
+
+pub fn extension_dir() -> Result<PathBuf> {
+    extension_dir_for(&std::env::current_exe()?, Platform::current())
 }
 
 #[cfg(windows)]
@@ -147,12 +177,17 @@ pub fn status(browser: Browser) -> Status {
         .unwrap_or(Status::Unavailable)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub fn register(browser: Browser) -> Result<()> {
     if browser != Browser::Edge || edge_store_id().is_none() {
         extension_dir()?;
     }
-    install::Host::current()?.change(&registry::User, browser, true)
+    #[cfg(windows)]
+    {
+        install::Host::current()?.change(&registry::User, browser, true)
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    unix::current(browser)?.change_file(true)
 }
 
 #[cfg(windows)]
@@ -161,22 +196,37 @@ pub fn unregister(browser: Browser) -> Result<()> {
     install::Host::current()?.change(&registry::User, browser, false)
 }
 
-#[cfg(not(windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+mod unix;
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub fn status(browser: Browser) -> Status {
+    unix::current(browser)
+        .and_then(|host| host.inspect_file())
+        .unwrap_or(Status::Unavailable)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub fn unregister(browser: Browser) -> Result<()> {
+    unix::current(browser)?.change_file(false)
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn status(_: Browser) -> Status {
     Status::Unavailable
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn register(_: Browser) -> Result<()> {
-    anyhow::bail!("当前系统不支持 Windows 浏览器桥接")
+    anyhow::bail!("当前系统不支持浏览器桥接")
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn unregister(_: Browser) -> Result<()> {
-    anyhow::bail!("当前系统不支持 Windows 浏览器桥接")
+    anyhow::bail!("当前系统不支持浏览器桥接")
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
 mod install {
     use super::*;
     use serde::{Deserialize, Serialize};
@@ -185,6 +235,7 @@ mod install {
     // Keep the published native host ID and per-user manifest directory stable.
     pub(super) const HOST_NAME: &str = "app.peregrine_falcon.bridge";
 
+    #[cfg(any(windows, test))]
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(super) enum Entry {
         Absent,
@@ -193,19 +244,21 @@ mod install {
     }
 
     #[derive(Clone, Copy, PartialEq, Eq)]
-    enum HostFile {
+    pub(super) enum HostFile {
         Absent,
         Current,
         LocalOnly,
         Foreign,
     }
 
+    #[cfg(any(windows, test))]
     impl HostFile {
         fn ours(self) -> bool {
             matches!(self, Self::Current | Self::LocalOnly)
         }
     }
 
+    #[cfg(any(windows, test))]
     pub(super) trait Registry {
         fn read(&self, browser: Browser, path: &Path) -> Result<Entry>;
         /// Recheck the value on the actual handle before writing/removing it.
@@ -230,6 +283,7 @@ mod install {
     }
 
     pub(super) struct Host {
+        pub(super) platform: Platform,
         pub(super) exe: PathBuf,
         pub(super) dir: PathBuf,
         pub(super) store_id: Option<&'static str>,
@@ -243,6 +297,7 @@ mod install {
                 .join("PeregrineFalcon")
                 .join("NativeMessaging");
             Ok(Self {
+                platform: Platform::Windows,
                 exe: std::env::current_exe()?,
                 dir,
                 store_id: edge_store_id(),
@@ -265,7 +320,7 @@ mod install {
             }
         }
 
-        fn ownership(&self) -> Result<HostFile> {
+        pub(super) fn ownership(&self) -> Result<HostFile> {
             let path = self.path();
             let meta = match fs::symlink_metadata(&path) {
                 Err(e) if e.kind() == ErrorKind::NotFound => return Ok(HostFile::Absent),
@@ -275,14 +330,23 @@ mod install {
             if !meta.is_file() || meta.len() > MANIFEST_LIMIT {
                 return Ok(HostFile::Foreign);
             }
+            #[cfg(unix)]
+            if std::os::unix::fs::MetadataExt::nlink(&meta) != 1 {
+                return Ok(HostFile::Foreign);
+            }
             let Ok(existing) = serde_json::from_slice::<Manifest>(&read_manifest(&path)?) else {
                 return Ok(HostFile::Foreign);
             };
             let expected = self.manifest();
-            if existing.name != expected.name
-                || !matches_path(&existing.path, &expected.path)
-                || existing.kind != expected.kind
-            {
+            // Existing Windows registrations may vary in case or description.
+            // On Unix paths can be case-sensitive, including on macOS volumes.
+            let same_install = if self.platform == Platform::Windows {
+                matches_path(&existing.path, &expected.path)
+            } else {
+                existing.path.as_os_str() == expected.path.as_os_str()
+                    && existing.description == expected.description
+            };
+            if existing.name != expected.name || !same_install || existing.kind != expected.kind {
                 return Ok(HostFile::Foreign);
             }
             Ok(if existing.allowed_origins == expected.allowed_origins {
@@ -296,6 +360,7 @@ mod install {
             })
         }
 
+        #[cfg(any(windows, test))]
         pub(super) fn inspect(&self, registry: &impl Registry, browser: Browser) -> Result<Status> {
             Ok(
                 match (registry.read(browser, &self.path())?, self.ownership()?) {
@@ -309,6 +374,7 @@ mod install {
             )
         }
 
+        #[cfg(any(windows, test))]
         fn remove_unused(&self, registry: &impl Registry) -> Result<()> {
             let path = self.path();
             for browser in [Browser::Chrome, Browser::Edge] {
@@ -322,7 +388,7 @@ mod install {
             Ok(())
         }
 
-        fn write_manifest(&self, previous: HostFile) -> Result<()> {
+        pub(super) fn write_manifest(&self, previous: HostFile) -> Result<()> {
             let mut tmp = tempfile::NamedTempFile::new_in(&self.dir)?;
             serde_json::to_writer_pretty(&mut tmp, &self.manifest())?;
             tmp.flush()?;
@@ -344,6 +410,7 @@ mod install {
             Ok(())
         }
 
+        #[cfg(any(windows, test))]
         pub(super) fn change(
             &self,
             registry: &impl Registry,
@@ -626,6 +693,7 @@ mod tests {
     fn setup() -> (tempfile::TempDir, Host, Fake) {
         let root = tempfile::tempdir().unwrap();
         let host = Host {
+            platform: Platform::Windows,
             exe: root.path().join("测试 文件夹").join("Paperwing.exe"),
             dir: root.path().join("NativeMessaging"),
             store_id: None,

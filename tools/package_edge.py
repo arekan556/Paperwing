@@ -22,7 +22,7 @@ PERMISSIONS = {
     "optional_permissions": ["downloads", "webRequest"],
     "optional_host_permissions": ["https://*/*", "http://*/*"],
 }
-MESSAGES = {"extensionName", "extensionDescription", "requiresWindows", "setupHelp"}
+MESSAGES = {"extensionName", "extensionDescription", "requiresDesktop", "setupHelp", "upgradeHelp"}
 
 
 def store_manifest(source: dict) -> dict:

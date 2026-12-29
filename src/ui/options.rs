@@ -22,12 +22,14 @@ pub(super) enum Page {
     Sites,
     Schedule,
     Browser,
+    #[cfg(windows)]
     System,
     Appearance,
+    #[cfg(windows)]
     Updates,
 }
 
-const SECTIONS: [(Page, &str, &str, &str); 9] = [
+const SECTIONS: &[(Page, &str, &str, &str)] = &[
     (
         Page::Downloads,
         "download",
@@ -62,20 +64,30 @@ const SECTIONS: [(Page, &str, &str, &str); 9] = [
         Page::Browser,
         "all",
         "浏览器扩展",
-        "先注册本机连接，再在浏览器中加载一次扩展。",
+        "为当前用户注册 Chrome 或 Edge 连接，再到对应浏览器加载扩展。",
     ),
+    #[cfg(windows)]
     (
         Page::System,
         "settings",
         "系统与通知",
         "管理 Windows 启动项、电源和托盘提醒。",
     ),
+    #[cfg(windows)]
     (
         Page::Appearance,
         "material",
         "外观与声音",
         "调整窗口材质、界面动效和下载提示音。",
     ),
+    #[cfg(not(windows))]
+    (
+        Page::Appearance,
+        "material",
+        "外观",
+        "调整窗口透明度、折纸装饰和界面动效。",
+    ),
+    #[cfg(windows)]
     (
         Page::Updates,
         "down-circle",
@@ -99,8 +111,11 @@ pub(super) struct Editor {
     start: Field,
     end: Field,
     limit: Field,
+    #[cfg(windows)]
     pub feed: Field,
+    #[cfg(windows)]
     pub full_feed: Field,
+    #[cfg(windows)]
     startup: Result<bool, String>,
     browsers: [BrowserState; 2],
     pub note: Option<(String, bool)>,
@@ -128,8 +143,9 @@ impl BrowserState {
     fn summary(&self) -> String {
         let registration = match self.registration {
             Registration::Missing => "未注册",
-            Registration::Registered => "本机已注册",
+            Registration::Registered => "当前用户已注册",
             Registration::NeedsUpdate => "仅本地版已注册",
+            Registration::Conflict if !cfg!(windows) => "现有配置冲突",
             Registration::Conflict => "已有其他安装占用",
             Registration::Unavailable => "无法读取注册状态",
         };
@@ -151,6 +167,24 @@ impl BrowserState {
             "{registration}  ·  {elapsed}连接 v{}  ·  {mode}",
             crate::display_version(&last.version)
         )
+    }
+}
+
+fn removal_notice(browser: Browser) -> &'static str {
+    match browser {
+        Browser::Chrome => "已移除 Chrome 注册",
+        Browser::Edge if cfg!(windows) => {
+            "已移除 Edge 注册。Edge 仍可能沿用 Chrome 注册，请在扩展中关闭自动接管。"
+        }
+        Browser::Edge => "已移除 Edge 注册",
+    }
+}
+
+fn extension_instructions(store_id: Option<&str>) -> &'static str {
+    if store_id.is_some() {
+        "Edge 商店版请先注册或更新连接。手动安装请在扩展管理页开启开发人员模式，加载 extension 文件夹。只启用一个版本。"
+    } else {
+        "在扩展管理页开启开发者模式，选择「加载已解压的扩展」，选中 extension 文件夹。打开扩展即可检测连接并设置规则。"
     }
 }
 
@@ -178,8 +212,11 @@ impl Editor {
         if limit != (e.schedule.download_limit / 1024).to_string() {
             e.schedule.download_limit = u64::from(int(&self.limit, "分时下载上限")?) * 1024;
         }
-        e.updates.source = value(&self.feed);
-        e.updates.full_url = value(&self.full_feed);
+        #[cfg(windows)]
+        {
+            e.updates.source = value(&self.feed);
+            e.updates.full_url = value(&self.full_feed);
+        }
         if let Some(form) = &self.site_form {
             form.apply(&mut e.sites, cx).context("站点规则")?;
         }
@@ -288,6 +325,7 @@ impl Desktop {
             start: field(time_text(s.start_minute), "09:00"),
             end: field(time_text(s.end_minute), "18:00"),
             limit: field((s.download_limit / 1024).to_string(), "0"),
+            #[cfg(windows)]
             feed: field(
                 extra.updates.source.clone(),
                 if option_env!("PEREGRINE_UPDATE_URL").is_some() {
@@ -296,12 +334,14 @@ impl Desktop {
                     "https://…/manifest.json"
                 },
             ),
+            #[cfg(windows)]
             full_feed: field(
                 extra.updates.full_url.clone(),
                 "留空使用清单地址，也可填写 HTTPS 完整包地址 .pff",
             ),
             draft: extra,
             site_form: None,
+            #[cfg(windows)]
             startup: crate::system::startup().map_err(|e| e.to_string()),
             browsers: [Browser::Chrome, Browser::Edge]
                 .map(|b| BrowserState::read(b, &self.profile)),
@@ -363,8 +403,12 @@ impl Desktop {
             .right_0()
             .h(px(34.)),
         );
-        for (page, symbol, label, _) in SECTIONS {
+        for &(page, symbol, label, _) in SECTIONS {
             let selected = active == page;
+            #[cfg(windows)]
+            let update_badge = page == Page::Updates && self.has_update();
+            #[cfg(not(windows))]
+            let update_badge = false;
             let color = if selected { 0x105edb } else { 0x445d7d };
             rail = rail.child(
                 row()
@@ -379,7 +423,7 @@ impl Desktop {
                     .when(!selected, |d| d.hover(|d| d.bg(rgba(0xffffff7a))))
                     .child(icon(symbol, 17., color))
                     .child(label)
-                    .when(page == Page::Updates && self.has_update(), |d| {
+                    .when(update_badge, |d| {
                         d.child(div().flex_1())
                             .child(div().size(px(7.)).rounded_full().bg(rgb(BLUE)))
                     })
@@ -405,7 +449,7 @@ impl Desktop {
             .child(
                 row().px(px(12.)).pb(px(21.)).gap(px(7.)).child(
                     div()
-                        .font_family("Segoe UI")
+                        .when(cfg!(windows), |d| d.font_family("Segoe UI"))
                         .text_size(px(12.))
                         .text_color(rgb(GRAY))
                         .child(format!(
@@ -430,9 +474,11 @@ impl Desktop {
             Page::Network => self.network_options(editor, cx),
             Page::Sites => self.site_options(editor, cx),
             Page::Schedule => self.schedule_options(editor, cx),
+            #[cfg(windows)]
             Page::System => self.system_options(editor, cx),
             Page::Browser => self.browser_options(editor, cx),
             Page::Appearance => self.appearance_view(cx),
+            #[cfg(windows)]
             Page::Updates => self.update_options(editor, cx),
         };
         let ready = self.online && !self.busy;
@@ -458,7 +504,9 @@ impl Desktop {
         } else {
             muted(match editor.page {
                 Page::Browser => "连接注册和移除立即生效",
+                #[cfg(windows)]
                 Page::System => "启动项立即生效",
+                #[cfg(windows)]
                 Page::Updates => "保存后记住更新偏好",
                 _ => "保存时一并应用各页修改",
             })
@@ -739,6 +787,7 @@ impl Desktop {
             ))
     }
 
+    #[cfg(windows)]
     fn system_options(&self, e: &Editor, cx: &Context<Self>) -> Div {
         let startup = row()
             .id("startup-option")
@@ -765,16 +814,15 @@ impl Desktop {
             .child(
                 self.settings_group(15.)
                     .child(startup)
-                    .when(cfg!(windows), |d| {
-                        d.child(separator()).child(self.option_toggle(
-                            "复制链接时唤起下载窗口",
-                            "仅在运行时识别下载链接，确认后才开始下载。",
-                            55.,
-                            e.draft.system.clipboard_links,
-                            |e| &mut e.system.clipboard_links,
-                            cx,
-                        ))
-                    })
+                    .child(separator())
+                    .child(self.option_toggle(
+                        "复制链接时唤起下载窗口",
+                        "仅在运行时识别下载链接，确认后才开始下载。",
+                        55.,
+                        e.draft.system.clipboard_links,
+                        |e| &mut e.system.clipboard_links,
+                        cx,
+                    ))
                     .child(separator())
                     .child(self.option_toggle(
                         "下载时防止自动休眠",
@@ -865,9 +913,8 @@ impl Desktop {
                             minor("remove-legacy-edge", "移除注册").on_click(cx.listener(
                                 move |this, _, _, cx| {
                                     this.option_feedback(
-                                        browser_install::unregister(browser).map(
-                                            |_| "已移除 Edge 注册。Edge 仍可能沿用 Chrome 注册。",
-                                        ),
+                                        browser_install::unregister(browser)
+                                            .map(|_| removal_notice(browser)),
                                         cx,
                                     );
                                 },
@@ -889,18 +936,14 @@ impl Desktop {
                         .when(!conflict, |d| {
                             d.on_click(cx.listener(move |this, _, _, cx| {
                                 let result = if registered {
-                                    browser_install::unregister(browser).map(|_| match browser {
-                                        Browser::Chrome => "已移除 Chrome 注册",
-                                        Browser::Edge => {
-                                            "Edge 仍可能沿用 Chrome 注册。请在扩展中关闭自动接管。"
-                                        }
-                                    })
+                                    browser_install::unregister(browser)
+                                        .map(|_| removal_notice(browser))
                                 } else {
                                     browser_install::register(browser).map(|_| {
                                         if browser == Browser::Edge && store_id.is_some() {
                                             "已注册 Edge 连接，请在扩展中点「重新检测」"
                                         } else {
-                                            "本机已注册，请加载扩展并检测连接"
+                                            "已为当前用户注册，请加载扩展并检测连接"
                                         }
                                     })
                                 };
@@ -910,34 +953,56 @@ impl Desktop {
                     ),
             );
         }
-        inner().child(list)
-            .child(muted(if store_id.is_some() {
-                "Edge 商店版请先注册或更新连接。手动安装请在扩展管理页开启开发人员模式，加载 extension 文件夹。只启用一个版本。"
-            } else {
-                "打开扩展管理页，开启开发人员模式，选择「加载已解压的扩展」，选中 extension 文件夹。点击扩展即可检测连接并设置规则。"
-            }))
-            .child(row().gap(px(10.))
-                .when_some(store_id, |d, id| {
-                    d.child(minor("edge-store", "Edge 商店").on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            let link = format!("https://microsoftedge.microsoft.com/addons/detail/{id}");
-                            let result = open::that_detached(link)
-                                .map(|_| "已在浏览器中打开商店页面")
-                                .map_err(Into::into);
-                            this.option_feedback(result, cx);
-                        },
-                    )))
-                })
-                .child(minor("show-extension","打开扩展目录").on_click(cx.listener(|this,_,_,cx|{
-                    let result=browser_install::extension_dir().and_then(|p|{open::that_detached(p)?; Ok("已打开扩展目录")});
-                    this.option_feedback(result,cx);
-                })))
-                .child(minor("copy-extension","复制目录路径").on_click(cx.listener(|this,_,_,cx|{
-                    let result=browser_install::extension_dir().map(|p|{cx.write_to_clipboard(ClipboardItem::new_string(p.display().to_string()));"已复制扩展目录"});
-                    this.option_feedback(result,cx);
-                })))
-                .child(minor("refresh-extension","刷新状态").on_click(cx.listener(|this,_,_,cx|this.option_feedback(Ok("已刷新连接记录"),cx)))))
-            .child(muted("自动接管默认关闭。站点例外、文件类型和最小大小在扩展中设置。"))
+        inner()
+            .child(list)
+            .child(muted(extension_instructions(store_id)))
+            .child(
+                row()
+                    .gap(px(10.))
+                    .when_some(store_id, |d, id| {
+                        d.child(minor("edge-store", "Edge 商店").on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                let link = format!(
+                                    "https://microsoftedge.microsoft.com/addons/detail/{id}"
+                                );
+                                let result = open::that_detached(link)
+                                    .map(|_| "已在浏览器中打开商店页面")
+                                    .map_err(Into::into);
+                                this.option_feedback(result, cx);
+                            },
+                        )))
+                    })
+                    .child(
+                        minor("show-extension", "打开扩展目录").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                let result = browser_install::extension_dir().and_then(|p| {
+                                    open::that_detached(p)?;
+                                    Ok("已打开扩展目录")
+                                });
+                                this.option_feedback(result, cx);
+                            },
+                        )),
+                    )
+                    .child(
+                        minor("copy-extension", "复制目录路径").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                let result = browser_install::extension_dir().map(|p| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        p.display().to_string(),
+                                    ));
+                                    "已复制扩展目录"
+                                });
+                                this.option_feedback(result, cx);
+                            },
+                        )),
+                    )
+                    .child(minor("refresh-extension", "刷新状态").on_click(cx.listener(
+                        |this, _, _, cx| this.option_feedback(Ok("已刷新连接记录"), cx),
+                    ))),
+            )
+            .child(muted(
+                "自动接管默认关闭。站点例外、文件类型和最小大小在扩展中设置。",
+            ))
     }
 
     fn option_feedback(&mut self, result: Result<&str>, cx: &mut Context<Self>) {
@@ -949,5 +1014,56 @@ impl Desktop {
             });
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Browser, BrowserState, Page, Registration, SECTIONS, extension_instructions, removal_notice,
+    };
+
+    #[test]
+    fn every_settings_page_has_the_matching_rail_index_and_header() {
+        for (index, &(page, _, title, _)) in SECTIONS.iter().enumerate() {
+            assert_eq!(page as usize, index, "{title}");
+        }
+        assert_eq!(SECTIONS[Page::Browser as usize].2, "浏览器扩展");
+        assert_eq!(SECTIONS.len(), if cfg!(windows) { 9 } else { 7 });
+        #[cfg(windows)]
+        {
+            assert_eq!(SECTIONS[Page::System as usize].2, "系统与通知");
+            assert_eq!(SECTIONS[Page::Appearance as usize].2, "外观与声音");
+            assert_eq!(SECTIONS[Page::Updates as usize].2, "软件更新");
+        }
+        #[cfg(not(windows))]
+        {
+            assert_eq!(SECTIONS[Page::Appearance as usize].2, "外观");
+            for (_, _, title, subtitle) in SECTIONS {
+                for unavailable in ["Windows", "托盘", "通知", "提示音", "更新"] {
+                    assert!(!title.contains(unavailable) && !subtitle.contains(unavailable));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn manual_browser_setup_does_not_advertise_a_store_or_claim_a_connection() {
+        let instructions = extension_instructions(None);
+        assert!(!instructions.contains("商店"));
+        assert!(instructions.contains("extension"));
+        for browser in [Browser::Chrome, Browser::Edge] {
+            let state = BrowserState {
+                browser,
+                registration: Registration::Registered,
+                contact: None,
+            };
+            assert!(state.summary().contains("当前用户已注册"));
+            assert!(state.summary().contains("尚未检测到扩展"));
+        }
+        assert_eq!(
+            removal_notice(Browser::Edge).contains("Chrome"),
+            cfg!(windows)
+        );
     }
 }

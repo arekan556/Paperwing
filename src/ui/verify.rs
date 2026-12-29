@@ -112,7 +112,7 @@ impl Editor {
                     div()
                         .w_full()
                         .text_color(rgb(0x193f69))
-                        .font_family("Consolas")
+                        .font_family(gpui_component::Theme::global(cx).mono_font_family.clone())
                         .text_size(px(13.))
                         .line_height(px(22.))
                         .truncate()

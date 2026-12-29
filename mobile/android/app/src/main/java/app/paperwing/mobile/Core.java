@@ -1,0 +1,239 @@
+package app.paperwing.mobile;
+
+import java.net.URI;
+import java.nio.Buffer;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.function.Predicate;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/** Pure parsing, display and file rules. No Android or network dependencies. */
+final class Core {
+    static final int MAX_TEXT = 65536;
+    static final int MAX_LINKS = 20;
+    private static final String PREFIX = "paperwing://add?";
+    private static final Pattern ENCODED = Pattern.compile("[a-zA-Z0-9_!~*'().%+-]+");
+    private static final Pattern AUTHORITY = Pattern.compile(
+            "([a-zA-Z0-9.-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}])(?::([0-9]{1,5}))?");
+    private static final Pattern LINK = Pattern.compile(
+            "(?:^|[ \\r\\n（(「<【：，。])((?i:https?://)[^ \\r\\n」>】。，]+)");
+    private Core() {}
+
+    static final class Link {
+        final String url, name, host;
+
+        Link(String url, String name, String host) {
+            this.url = url;
+            this.name = name;
+            this.host = host;
+        }
+    }
+
+    static final class Draft {
+        final List<Link> links = new ArrayList<>();
+        int duplicates, invalid;
+    }
+
+    static Link parse(String value) {
+        require(value != null && value.length() <= 8192);
+        checkText(decode(value));
+        URI uri = URI.create(value);
+        require("https".equalsIgnoreCase(uri.getScheme()) && uri.getHost() != null
+                && uri.getRawUserInfo() == null && uri.getRawAuthority() != null);
+        Matcher parts = AUTHORITY.matcher(uri.getRawAuthority());
+        require(parts.matches());
+        String host = parts.group(1).toLowerCase(Locale.ROOT);
+        if (!host.startsWith("[")) {
+            for (String label : host.split("\\.", -1)) {
+                require(!label.isEmpty() && label.length() <= 63 && !label.startsWith("-")
+                        && !label.endsWith("-"));
+            }
+        }
+        if (parts.group(2) != null) {
+            int port = Integer.parseInt(parts.group(2));
+            require(port > 0 && port <= 65535);
+            if (port != 443) host += ":" + port;
+        }
+        String path = uri.getRawPath();
+        if (path == null || path.isEmpty()) path = "/";
+        String query = uri.getRawQuery();
+        String url = URI.create("https://" + host + path + (query == null ? "" : "?" + query))
+                .toASCIIString();
+        require(url.length() <= 8192);
+        return new Link(url, safeName(decode(path.substring(path.lastIndexOf('/') + 1))), host);
+    }
+
+    static List<Link> deepLinks(String envelope) {
+        require(envelope != null && envelope.length() <= MAX_TEXT && envelope.startsWith(PREFIX));
+        String[] params = envelope.substring(PREFIX.length()).split("&", MAX_LINKS + 1);
+        require(params.length <= MAX_LINKS);
+        List<Link> result = new ArrayList<>();
+        for (String param : params) {
+            require(param.startsWith("url="));
+            String encoded = param.substring(4);
+            require(ENCODED.matcher(encoded).matches());
+            result.add(parse(decode(encoded)));
+        }
+        return result;
+    }
+
+    static Draft fromText(String text) {
+        require(text != null && text.length() <= MAX_TEXT);
+        Draft result = new Draft();
+        Set<String> seen = new HashSet<>();
+        Matcher found = LINK.matcher(text);
+        while (found.find()) {
+            String source = found.group(1);
+            int offset = found.start(1);
+            char before = offset > 0 ? text.charAt(offset - 1) : 0;
+            if ((before == '（' && source.endsWith("）")) || (before == '(' && source.endsWith(")"))) {
+                source = source.substring(0, source.length() - 1);
+            }
+            Link link;
+            try {
+                link = parse(source);
+            } catch (IllegalArgumentException badUrl) {
+                result.invalid++;
+                continue;
+            }
+            require(result.links.size() + result.duplicates < MAX_LINKS);
+            if (seen.add(link.url)) result.links.add(link);
+            else result.duplicates++;
+        }
+        return result;
+    }
+
+    private static void checkText(String s) {
+        for (int i = 0; i < s.length();) {
+            int c = s.codePointAt(i);
+            int kind = Character.getType(c);
+            require(!Character.isISOControl(c) && kind != Character.FORMAT
+                    && kind != Character.SURROGATE && kind != Character.LINE_SEPARATOR
+                    && kind != Character.PARAGRAPH_SEPARATOR);
+            i += Character.charCount(c);
+        }
+    }
+
+    private static void require(boolean valid) {
+        if (!valid) throw new IllegalArgumentException("Invalid download link");
+    }
+
+    // Unlike form decoding, a literal '+' survives unchanged. Reject malformed UTF-8.
+    private static String decode(String value) {
+        if (value.indexOf('%') == -1) return value;
+        StringBuilder out = new StringBuilder(value.length());
+        ByteBuffer bytes = ByteBuffer.allocate(value.length() / 3);
+        for (int i = 0; i < value.length();) {
+            if (value.charAt(i) != '%') {
+                out.append(value.charAt(i++));
+                continue;
+            }
+            // The covariant ByteBuffer methods are absent on older Android releases.
+            ((Buffer) bytes).clear();
+            while (i < value.length() && value.charAt(i) == '%') {
+                require(i + 2 < value.length());
+                int high = Character.digit(value.charAt(i + 1), 16);
+                int low = Character.digit(value.charAt(i + 2), 16);
+                require(high >= 0 && low >= 0);
+                bytes.put((byte) (high * 16 + low));
+                i += 3;
+            }
+            ((Buffer) bytes).flip();
+            try {
+                out.append(StandardCharsets.UTF_8.newDecoder().decode(bytes));
+            } catch (CharacterCodingException badInput) {
+                throw new IllegalArgumentException("Invalid UTF-8");
+            }
+        }
+        return out.toString();
+    }
+
+    static String safeName(String segment) {
+        // The framework may interpret subpaths as encoded URI paths. Keep '%' and '#'
+        // out of the filename, including when the server double-escapes a separator.
+        String name = segment.replaceAll("[\\p{Cntrl}\\\\/:*?\"<>|%#]", "_");
+        int from = 0, to = name.length();
+        while (from < to && (name.charAt(from) == '.' || name.charAt(from) <= ' ')) from++;
+        while (to > from && (name.charAt(to - 1) == '.' || name.charAt(to - 1) <= ' ')) to--;
+        if (to == from) return "download";
+        name = name.substring(from, to);
+        if (name.getBytes(StandardCharsets.UTF_8).length <= 180) return name;
+        int dot = name.lastIndexOf('.');
+        String ext = dot > 0 && name.length() - dot <= 24 ? name.substring(dot) : "";
+        int end = Math.min(180, name.length() - ext.length());
+        while ((name.substring(0, end) + ext).getBytes(StandardCharsets.UTF_8).length > 180
+                || Character.isHighSurrogate(name.charAt(end - 1))) end--;
+        return name.substring(0, end) + ext;
+    }
+
+    static String variant(String name, int copy) {
+        if (copy <= 1) return name;
+        int dot = name.lastIndexOf('.');
+        if (dot <= 0) dot = name.length();
+        return name.substring(0, dot) + " (" + copy + ")" + name.substring(dot);
+    }
+
+    static String availableName(String name, Predicate<String> taken) {
+        for (int copy = 1; copy <= 10000; copy++) {
+            String candidate = variant(name, copy);
+            if (!taken.test(candidate)) return candidate;
+        }
+        throw new IllegalStateException("No available filename");
+    }
+
+    static int percent(long downloaded, long total) {
+        if (total <= 0) return -1;
+        return (int) Math.min(100, Math.max(0, downloaded) * 100.0 / total);
+    }
+
+    static String bytes(long amount) {
+        if (amount < 1024) return Math.max(amount, 0) + " B";
+        String[] units = {"KB", "MB", "GB", "TB", "PB", "EB"};
+        double size = amount / 1024.0;
+        int unit = 0;
+        while (size >= 1024 && unit < units.length - 1) {
+            size /= 1024;
+            unit++;
+        }
+        return String.format(Locale.ROOT, "%.1f", size).replaceFirst("\\.0$", "") + " " + units[unit];
+    }
+
+    private static final Pattern HTML = Pattern.compile(
+            "(?i)<(?:!doctype\\s+html|html|head|title|meta|body|style|script|iframe|link|"
+            + "form|h[1-6]|div|p|main|noscript)(?=[\\s>/]|$)");
+
+    static boolean webpage(String mime, byte[] bytes, int length) {
+        if (mime != null) {
+            String type = mime.split(";", 2)[0].trim();
+            if ("text/html".equalsIgnoreCase(type)
+                    || "application/xhtml+xml".equalsIgnoreCase(type)) return true;
+        }
+        // HTML tags are ASCII. Strip interleaved NULs and BOMs from UTF-16/32 too.
+        String body = new String(bytes, 0, length, StandardCharsets.UTF_8).replace("\0", "");
+        int start = 0;
+        while (start < body.length()) {
+            char c = body.charAt(start);
+            if (Character.isWhitespace(c) || c == '\uFEFF' || c == '\uFFFD') {
+                start++;
+            } else if (body.startsWith("<!--", start)) {
+                int end = body.indexOf("-->", start + 4);
+                if (end < 0) return false;
+                start = end + 3;
+            } else if (body.startsWith("<?", start)) {
+                int end = body.indexOf("?>", start + 2);
+                if (end < 0) return false;
+                start = end + 2;
+            } else {
+                break;
+            }
+        }
+        return HTML.matcher(body).region(start, body.length()).lookingAt();
+    }
+}

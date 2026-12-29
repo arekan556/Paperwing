@@ -6,6 +6,18 @@ use gpui_component::tooltip::Tooltip;
 pub(super) const SIDEBAR: f32 = 192.;
 const MUTED: u32 = 0x435676;
 
+pub(super) fn content_size(window: &Window) -> Size<Pixels> {
+    let mut size = window.viewport_size();
+    if cfg!(target_os = "linux") {
+        // Root reserves the resize shadow and a 1 px border on untiled edges.
+        let padding = gpui_component::window_paddings(window);
+        let inset = |p| if p > px(0.) { p + px(1.) } else { p };
+        size.height -= inset(padding.top) + inset(padding.bottom);
+        size.width -= inset(padding.left) + inset(padding.right);
+    }
+    size
+}
+
 struct RailLayout {
     header: f32,
     row: f32,
@@ -84,7 +96,35 @@ fn caption(name: &'static str, area: WindowControlArea) -> Stateful<Div> {
 
 impl Desktop {
     pub(super) fn title(&self, f: &Frame, window: &Window, cx: &mut Context<Self>) -> Div {
-        let drag = || row().h_full().window_control_area(WindowControlArea::Drag);
+        // Some Linux compositors leave the title bar to the client. Root
+        // already supplies its resize border. Keep native frames untouched.
+        let client_frame = cfg!(target_os = "linux")
+            && matches!(window.window_decorations(), Decorations::Client { .. })
+            && !window.is_fullscreen();
+        let controls = if client_frame {
+            window.window_controls()
+        } else {
+            WindowControls::default()
+        };
+        let drag = || {
+            row()
+                .h_full()
+                .window_control_area(WindowControlArea::Drag)
+                .when(client_frame, |d| {
+                    d.on_mouse_down(MouseButton::Left, move |event, w, _| {
+                        if event.click_count == 2 && controls.maximize {
+                            w.zoom_window();
+                        } else {
+                            w.start_window_move();
+                        }
+                    })
+                    .when(controls.window_menu, |d| {
+                        d.on_mouse_down(MouseButton::Right, |event, w, _| {
+                            w.show_window_menu(event.position);
+                        })
+                    })
+                })
+        };
         let clarity = 1. - glass::frost(self.transparency());
         let gear = f.heat(Hot::Preferences);
         let divider = || div().w(px(1.)).h(px(14.)).bg(rgba(0x4673b436));
@@ -136,8 +176,8 @@ impl Desktop {
                                 .bg(rgba(0xffffff84))
                                 .text_color(rgb(0x5b6c8e))
                                 .text_size(px(11.))
-                                .font_family("Segoe UI")
-                                .child("Ctrl F"),
+                                .when(cfg!(windows), |d| d.font_family("Segoe UI"))
+                                .child(format!("{SHORTCUT_KEY} F")),
                         )
                     })
                     .when(!self.list.query.is_empty(), |d| {
@@ -176,7 +216,7 @@ impl Desktop {
                     )
                     .on_click(cx.listener(|this, _, w, cx| this.open_settings(w, cx))),
             )
-            .when(cfg!(windows), |d| {
+            .when(cfg!(windows) || client_frame, |d| {
                 d.child(drag().w(px(11.))).child(
                     row()
                         .relative()
@@ -187,36 +227,47 @@ impl Desktop {
                         .bg(glass::control(clarity))
                         .shadow(glass::lift(clarity))
                         .child(glass::crystal(12., clarity))
-                        .child(
-                            caption("minimize", WindowControlArea::Min)
-                                .when(!self.modal(), |d| {
-                                    d.tooltip(|w, cx| Tooltip::new("最小化到任务栏").build(w, cx))
-                                })
-                                .on_click(|_, w, cx| {
-                                    cx.stop_propagation();
-                                    #[cfg(windows)]
-                                    crate::tray::request_minimize(w);
-                                    #[cfg(not(windows))]
-                                    w.minimize_window();
-                                }),
-                        )
-                        .child(divider())
-                        .child(
-                            caption(
-                                if window.is_maximized() {
-                                    "restore"
-                                } else {
-                                    "maximize"
-                                },
-                                WindowControlArea::Max,
+                        .when(controls.minimize, |d| {
+                            d.child(
+                                caption("minimize", WindowControlArea::Min)
+                                    .when(!self.modal(), |d| {
+                                        d.tooltip(|w, cx| {
+                                            Tooltip::new(if cfg!(windows) {
+                                                "最小化到任务栏"
+                                            } else {
+                                                "最小化"
+                                            })
+                                            .build(w, cx)
+                                        })
+                                    })
+                                    .on_click(|_, w, cx| {
+                                        cx.stop_propagation();
+                                        #[cfg(windows)]
+                                        crate::tray::request_minimize(w);
+                                        #[cfg(not(windows))]
+                                        w.minimize_window();
+                                    }),
                             )
-                            .on_click(|_, w, cx| {
-                                // The native caption handler must not toggle it a second time.
-                                cx.stop_propagation();
-                                w.zoom_window();
-                            }),
-                        )
-                        .child(divider())
+                            .child(divider())
+                        })
+                        .when(controls.maximize, |d| {
+                            d.child(
+                                caption(
+                                    if window.is_maximized() {
+                                        "restore"
+                                    } else {
+                                        "maximize"
+                                    },
+                                    WindowControlArea::Max,
+                                )
+                                .on_click(|_, w, cx| {
+                                    // The native caption handler must not toggle it a second time.
+                                    cx.stop_propagation();
+                                    w.zoom_window();
+                                }),
+                            )
+                            .child(divider())
+                        })
                         .child(
                             caption("close", WindowControlArea::Close).on_click(|_, w, cx| {
                                 cx.stop_propagation();
@@ -249,7 +300,7 @@ impl Desktop {
         let b = self.paper.near(base + i + 1);
         let nav_heat = a + (b - a) * f.rail.fract();
         let any = counts.has_categories || is_type;
-        let metrics = RailLayout::for_height(f32::from(window.viewport_size().height));
+        let metrics = RailLayout::for_height(f32::from(content_size(window).height));
         if !any {
             self.paper.clear_area(paper::Region::Categories);
         }
@@ -376,7 +427,9 @@ impl Desktop {
                             ))
                             .child("新建下载")
                             .when(!self.modal(), |d| {
-                                d.tooltip(|w, cx| Tooltip::new("新建下载  Ctrl+N").build(w, cx))
+                                d.tooltip(|w, cx| {
+                                    Tooltip::new(format!("新建下载  {SHORTCUT_KEY}+N")).build(w, cx)
+                                })
                             })
                             .on_click(
                                 cx.listener(|this, _, w, cx| this.open_new(String::new(), w, cx)),
@@ -468,14 +521,32 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::RailLayout;
+    use super::{Modifiers, RailLayout, SHORTCUT_KEY, shortcut_pressed};
+
+    #[test]
+    fn shortcut_labels_match_the_native_command_modifier() {
+        assert!(shortcut_pressed(&Modifiers::secondary_key()));
+        assert!(!shortcut_pressed(&Modifiers::none()));
+        let control = Modifiers {
+            control: true,
+            ..Modifiers::none()
+        };
+        assert_eq!(shortcut_pressed(&control), SHORTCUT_KEY == "Ctrl");
+        assert_eq!(
+            shortcut_pressed(&Modifiers::command()),
+            cfg!(windows) || SHORTCUT_KEY == "Cmd"
+        );
+    }
+
     #[test]
     fn all_six_types_fit_without_moving_main_tabs() {
-        for h in 560..=1600 {
+        // The smallest client-decorated Linux window leaves 534 px of content.
+        for h in 534..=1600 {
             let m = RailLayout::for_height(h as f32);
             let end = 326. + m.header + 6. * m.row;
             assert!(end <= h as f32 - 10.);
-            assert!(m.row >= 31. && m.row <= 36.);
+            assert!(m.row >= if h < 560 { 27. } else { 31. });
+            assert!(m.row <= 36.);
             if m.vine {
                 assert!(h as f32 - end >= 88.);
             }

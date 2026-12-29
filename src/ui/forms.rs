@@ -127,6 +127,17 @@ fn space_hint(free: u64, sizes: impl IntoIterator<Item = Option<u64>>) -> (Strin
     (text, short)
 }
 
+fn can_probe_space(path: &std::path::Path) -> bool {
+    // A partial path must not probe a network share while the user is typing.
+    let text = path.to_string_lossy();
+    path.is_absolute()
+        && if cfg!(windows) {
+            !text.starts_with(['\\', '/'])
+        } else {
+            !text.starts_with("//")
+        }
+}
+
 enum Fields {
     New {
         links: Field,
@@ -436,7 +447,7 @@ impl Desktop {
         let directory = form.directory.clone();
         let value = directory.read(cx).value();
         let path = PathBuf::from(value.trim());
-        if !path.is_absolute() || value.trim().starts_with(['\\', '/']) {
+        if !can_probe_space(&path) {
             return;
         }
         form.space_probe = Some(cx.spawn(async move |this, cx| {
@@ -1062,16 +1073,18 @@ impl Desktop {
                 }))
                 .into_any_element();
         }
-        #[cfg(not(windows))]
-        let _ = (form, cx);
         row()
             .flex_1()
             .gap(px(5.))
             .text_size(px(12.))
             .text_color(rgb(GRAY))
-            .child(keycap("Ctrl"))
+            .child(keycap(SHORTCUT_KEY))
             .child("+")
-            .child(keycap("Enter"))
+            .child(keycap(if cfg!(target_os = "macos") {
+                "Return"
+            } else {
+                "Enter"
+            }))
             .child("提交")
             .into_any_element()
     }
@@ -1144,7 +1157,19 @@ pub(super) fn number_field(label: &'static str, unit: &'static str, field: &Fiel
 
 #[cfg(test)]
 mod tests {
-    use super::settings_from_fields;
+    use super::{can_probe_space, settings_from_fields};
+    use std::path::Path;
+
+    #[test]
+    fn free_space_probe_accepts_local_absolute_paths_but_skips_unc_and_relative_paths() {
+        assert!(!can_probe_space(Path::new("Downloads")));
+        assert!(!can_probe_space(Path::new("//host/share")));
+        assert!(!can_probe_space(Path::new(r"\\host\share")));
+        #[cfg(unix)]
+        assert!(can_probe_space(Path::new("/home/user/下载")));
+        #[cfg(windows)]
+        assert!(can_probe_space(Path::new(r"C:\Users\user\下载")));
+    }
 
     #[test]
     fn capacity_hint_distinguishes_unknown_files_and_handles_overflow() {

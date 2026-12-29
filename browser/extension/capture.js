@@ -1,4 +1,4 @@
-import { HOST, LinkError, candidate, nativeRequest, sendLinks } from "./common.js";
+import { HOST, LinkError, candidate, desktopAvailable, nativeRequest, sendLinks } from "./common.js";
 
 export const DEFAULT_RULES = {
   extensions: [
@@ -197,12 +197,14 @@ async function requestCapture(api, url, clock) {
   return reply?.ok === true && validReceipt(reply.receipt) ? reply.receipt : null;
 }
 
+export class DesktopVersionError extends LinkError {}
+
 export async function ping(api, automatic, agent) {
   const reply = await native(api, { op: "ping", ...metadata(api, agent), automatic: automatic === true });
   if (typeof reply.version !== "string" || reply.version.length > 40 ||
       !/^\d+\.\d+\.\d+(?:[-+][a-z0-9.+-]{1,32})?$/i.test(reply.version) ||
       !Array.isArray(reply.features) || !reply.features.includes("draft")) {
-    throw new LinkError("桌面端版本不兼容，请更新后重新检测。");
+    throw new DesktopVersionError("桌面端版本不兼容，请更新对应系统的 Paperwing 桌面端，再点「重新检测」。");
   }
   return reply;
 }
@@ -237,8 +239,8 @@ export function parseRules(suffixes, domains, minimum) {
 }
 
 export async function preferences(api) {
-  const [{ automatic, rules }, granted] = await Promise.all([
-    api.storage.local.get(["automatic", "rules"]), api.permissions.contains(ACCESS)
+  const [{ automatic, rules }, granted, desktop] = await Promise.all([
+    api.storage.local.get(["automatic", "rules"]), api.permissions.contains(ACCESS), desktopAvailable(api.runtime)
   ]);
   let current = DEFAULT_RULES;
   if (rules !== undefined) {
@@ -249,11 +251,13 @@ export async function preferences(api) {
       return { automatic: false, granted, rules: DEFAULT_RULES, invalid: true };
     }
   }
-  return { automatic: automatic === true && granted, granted, rules: current };
+  return { automatic: automatic === true && granted && desktop, granted, rules: current };
 }
 
 export async function setAutomatic(api, enabled) {
   if (enabled) {
+    const desktop = desktopAvailable(api.runtime);
+    if (desktop !== true && !await desktop) throw new LinkError("当前设备不支持接管下载。");
     // Calling request directly from the click handler preserves the user gesture.
     if (!await api.permissions.request(ACCESS)) throw new LinkError("未授权，仍由浏览器下载。");
     try {
@@ -471,8 +475,10 @@ export function watchDownloads(api, clock = {
     for (const job of jobs.values()) if (job.receipt) releaseFilename(job);
   });
   const initial = api.storage.local.get(null);
+  const platform = desktopAvailable(api.runtime);
   let existingKeys;
-  const existing = initial.then(values => {
+  const existing = Promise.all([initial, platform]).then(([values, desktop]) => {
+    if (!desktop) return null;
     existingKeys = new Set(Object.keys(values));
     return existingKeys;
   }, () => null);
@@ -791,14 +797,15 @@ export function watchDownloads(api, clock = {
     return job ? run(job) : api.alarms.clear(name);
   });
 
-  const ready = Promise.all([initial, loadRules()]).then(async ([stored]) => {
+  const ready = Promise.all([initial, platform, loadRules()]).then(async ([stored, desktop]) => {
     const restored = [];
     const stopped = earlyStops;
     earlyStops = null;
     for (const [key, data] of Object.entries(stored)) {
       if (!key.startsWith(PREFIX)) continue;
       const id = Number(key.slice(PREFIX.length));
-      if (!Number.isInteger(id) || id < 0 || key !== PREFIX + id ||
+      // Restored receipts can use a long-lived port, bypassing nativeRequest.
+      if (!desktop || !Number.isInteger(id) || id < 0 || key !== PREFIX + id ||
           !validReceipt(data?.receipt) || !/^[0-9a-f]{64}$/.test(data.target) || !Number.isFinite(data.created) ||
           data.created > clock.now() || typeof data.startTime !== "string") {
         restored.push(api.storage.local.remove(key), api.alarms.clear(key));

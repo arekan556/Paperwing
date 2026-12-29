@@ -1,6 +1,6 @@
-import { candidate, inspectLink, LinkError, prepare, visibleMedia } from "./common.js";
+import { candidate, desktopAvailable, inspectLink, LinkError, prepare, visibleMedia } from "./common.js";
 import {
-  DEFAULT_RULES, downloadProgress, parseRules, ping, preferences, readHistory, sendTrackedLinks, setAutomatic
+  DEFAULT_RULES, DesktopVersionError, downloadProgress, parseRules, ping, preferences, readHistory, sendTrackedLinks, setAutomatic
 } from "./capture.js";
 import { hasOverlay, toggleOverlay } from "./observer.js";
 
@@ -21,6 +21,7 @@ let pageChanged = false;
 let webPage = false;
 let reviewed = false;
 let touched = false;
+let desktop = false;
 
 // A same-address reload can complete after the script returned but before
 // delivery. The URL alone cannot distinguish the two documents.
@@ -174,11 +175,12 @@ function controls() {
   picker.setAttribute("aria-busy", String(updating));
   scans.inert = updating;
   byId("pick-actions").inert = updating;
-  send.disabled = busy || updating || (picking && !selected.size);
+  const scanPage = !picking && needsScan();
+  send.disabled = busy || updating || (picking && !selected.size) || (!desktop && !scanPage);
   clear.hidden = picking;
   review.hidden = !picking;
   review.disabled = busy || updating || !selected.size;
-  send.textContent = picking ? "发送已选（" + selected.size + "）" : needsScan() ? "识别此页下载链接" : "发送到桌面端";
+  send.textContent = picking ? "发送已选（" + selected.size + "）" : scanPage ? "识别此页下载链接" : "发送到桌面端";
 }
 
 function reflectSelection() {
@@ -584,7 +586,9 @@ init();
 const connection = byId("connection");
 const help = byId("help");
 const setupLinks = byId("setup-links");
-const desktopRequired = "发送和接管下载需要 Windows x64 版 Paperwing。";
+const desktopAvailability = "Windows x64 版可用，macOS 和 Linux 版尚未全面公开。";
+const desktopRequired = "发送和接管下载需要对应系统的 Paperwing 桌面端。" + desktopAvailability + "当前设备仍可查看页面资源。";
+const desktopSetup = desktopAvailability + "请在对应桌面端的「设置 → 浏览器扩展」中为当前用户注册或更新 Edge 或 Chrome 连接，再点「重新检测」。";
 if (chrome.i18n?.getUILanguage?.().startsWith("en")) {
   for (const link of document.querySelectorAll(".support-links a")) {
     const dest = new URL(link.href);
@@ -790,13 +794,12 @@ async function checkConnection() {
   canShowProgress = false;
   renderControls();
   try {
-    // Use the browser's own platform info. A 32-bit browser can still
-    // run on x64 Windows, so don't infer OS bitness from its process.
-    const platform = await chrome.runtime.getPlatformInfo?.().catch(() => null);
-    if (platform?.os && platform.os !== "win") {
-      connection.textContent = "当前系统不支持桌面端";
+    desktop = await desktopAvailable(chrome.runtime);
+    controls();
+    if (!desktop) {
+      connection.textContent = "当前设备不支持连接桌面端";
       connection.className = "error";
-      help.textContent = chrome.i18n?.getMessage?.("requiresWindows") || desktopRequired;
+      help.textContent = chrome.i18n?.getMessage?.("requiresDesktop") || desktopRequired;
       help.hidden = false;
       setupLinks.hidden = false;
       return;
@@ -813,9 +816,10 @@ async function checkConnection() {
   } catch (error) {
     connection.textContent = "桌面端未连接";
     connection.className = "error";
-    const reason = error instanceof LinkError ? error.message : "请检查桌面端的浏览器接入设置。";
-    help.textContent = (prefs?.automatic ? "当前下载仍由浏览器处理。" : "") +
-      (chrome.i18n?.getMessage?.("setupHelp") || desktopRequired + reason);
+    const advice = error instanceof DesktopVersionError ?
+      chrome.i18n?.getMessage?.("upgradeHelp") || error.message :
+      chrome.i18n?.getMessage?.("setupHelp") || desktopSetup;
+    help.textContent = (prefs?.automatic ? "当前下载仍由浏览器处理。" : "") + advice;
     if (prefs?.automatic && feedback.className === "success") notice("");
     help.hidden = false;
     setupLinks.hidden = false;
@@ -892,6 +896,7 @@ chrome.permissions.onRemoved.addListener(change => {
   if (!changing && change.permissions?.includes("downloads")) return refresh();
 });
 
+controls();
 renderControls();
 readOverlay();
 void refreshHistory();

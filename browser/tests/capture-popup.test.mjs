@@ -21,7 +21,7 @@ class Element {
   get rings() { return this.all.filter(node => node.role === "progressbar"); }
 }
 
-async function popup(t, entries, progress, support = true, runtime = {}) {
+async function popup(t, entries, progress, support = true, runtime = {}, i18n) {
   const html = await readFile(new URL("../extension/popup.html", import.meta.url), "utf8");
   const nodes = Object.fromEntries([...html.matchAll(/ id="([^"]+)"([^>]*)/g)].map(([, id, attrs]) =>
     [id, Object.assign(new Element(), { hidden: attrs.includes("hidden") })]));
@@ -32,6 +32,7 @@ async function popup(t, entries, progress, support = true, runtime = {}) {
   });
   globalThis.document = document;
   globalThis.chrome = {
+    i18n,
     runtime: {
       getManifest: () => ({ version: "1.0.0" }),
       async sendNativeMessage(_, msg) {
@@ -68,15 +69,83 @@ async function popup(t, entries, progress, support = true, runtime = {}) {
   };
 }
 
-test("unsupported hosts see the desktop requirement before a native message is sent", async t => {
-  const { nodes, messages } = await popup(t, [], () => {}, true, { getPlatformInfo: async () => ({os: "mac"}) });
-  assert.match(nodes.help.textContent, /Windows x64/);
-  assert.equal(nodes["setup-links"].hidden, false);
+function browserInfo(t, info) {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { value: info, configurable: true });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, "navigator", original);
+    else delete globalThis.navigator;
+  });
+}
+
+for (const [os, arch] of [["win", "x86-64"], ["win", "x86-32"], ["mac", "arm64"], ["linux", "x86-64"]]) {
+  test(`the ${os} ${arch} popup offers handoff only after a desktop ping`, async t => {
+    const { nodes, messages } = await popup(t, [], () => {}, true, { getPlatformInfo: async () => ({ os, arch }) });
+    assert.equal(nodes.connection.className, "success");
+    assert.equal(nodes.automatic.disabled, false);
+    assert.equal(nodes.help.hidden, true);
+    assert.deepEqual(messages, [{ op: "ping", version: "1.0.0", browser: "chrome", automatic: false }]);
+  });
+}
+
+for (const os of ["android", "ios", "cros", "fuchsia", "other"]) {
+  test(`the ${os} popup cannot send links or poll saved progress`, async t => {
+    const { nodes, messages } = await popup(t, [{ state: "accepted", receipt, at: Date.now() }], () => ({}), true,
+      { getPlatformInfo: async () => ({ os }) });
+    assert.equal(nodes["setup-links"].hidden, false);
+    assert.equal(nodes.automatic.disabled, true);
+    nodes.links.value = "https://example.org/manual.zip";
+    nodes.links.listeners.input();
+    await nodes.send.click();
+    await nodes.recheck.click();
+    assert.deepEqual(messages, []);
+    assert.equal(nodes.send.disabled, true);
+    assert.match(nodes.help.textContent, /Windows x64.*macOS.*Linux/);
+  });
+}
+
+for (const [name, info, getPlatformInfo, allowed] of [
+  ["missing API on macOS", { platform: "MacIntel" }, undefined, true],
+  ["rejected API on Linux", { userAgentData: { platform: "Linux" } }, async () => { throw Error("secret"); }, true],
+  ["throwing API on Windows", { platform: "Win32" }, () => { throw Error("secret"); }, true],
+  ["Android tablet", { platform: "Linux armv8l", userAgent: "Linux; Android 15" }, undefined, false],
+  ["iPad desktop mode", { platform: "MacIntel", maxTouchPoints: 5 }, undefined, false],
+  ["mobile browser", { userAgentData: { mobile: true } }, async () => ({ os: "linux" }), false],
+  ["Android desktop mode", { userAgentData: { mobile: false, platform: "Android" } }, async () => ({ os: "linux" }), false],
+  ["ChromeOS", { platform: "Linux x86_64", userAgent: "X11; CrOS x86_64" }, undefined, false],
+  ["unknown desktop", { platform: "FreeBSD" }, async () => ({}), false]
+]) {
+  test(`platform detection handles ${name} without leaking device data`, async t => {
+    browserInfo(t, info);
+    const { nodes, messages } = await popup(t, [], () => {}, true, { getPlatformInfo });
+    assert.deepEqual(messages, allowed ? [{ op: "ping", version: "1.0.0", browser: "chrome", automatic: false }] : []);
+    assert.equal(nodes.automatic.disabled, !allowed);
+    assert.doesNotMatch(nodes.help.textContent, /secret/);
+  });
+}
+
+test("the localized popup uses the matching desktop requirement when native messaging is unavailable", async t => {
+  const strings = JSON.parse(await readFile(new URL("../edge-store/_locales/en/messages.json", import.meta.url)));
+  const { nodes } = await popup(t, [], () => {}, true,
+    { getPlatformInfo: async () => ({ os: "linux" }), sendNativeMessage: undefined },
+    { getMessage: key => strings[key]?.message });
+  assert.equal(nodes.help.textContent, strings.requiresDesktop.message);
   assert.equal(nodes.automatic.disabled, true);
-  assert.deepEqual(messages, []);
+  assert.equal(nodes.send.disabled, true);
 });
 
-test("connection help discloses Windows x64 and disappears on a successful retry", async t => {
+test("an incompatible host prompts an update without echoing the host reply", async t => {
+  const { nodes } = await popup(t, [], () => {}, true, {
+    getPlatformInfo: async () => ({ os: "mac" }),
+    sendNativeMessage: async () => ({ ok: true, version: "private/path", features: ["draft"] })
+  });
+  assert.equal(nodes.connection.className, "error");
+  assert.match(nodes.help.textContent, /版本不兼容/);
+  assert.doesNotMatch(nodes.help.textContent, /private/);
+  assert.equal(nodes.automatic.disabled, true);
+});
+
+test("desktop help explains per-user setup and disappears on a successful retry", async t => {
   let online = false;
   const {nodes} = await popup(t, [], () => {}, true, {
     getPlatformInfo: async () => ({os: "win", arch: "x86-64"}),
@@ -86,7 +155,10 @@ test("connection help discloses Windows x64 and disappears on a successful retry
     }
   });
   assert.equal(nodes["setup-links"].hidden, false);
-  assert.match(nodes.help.textContent, /Windows x64/);
+  assert.match(nodes.help.textContent, /Windows x64.*macOS.*Linux/);
+  assert.match(nodes.help.textContent, /当前用户/);
+  assert.match(nodes.help.textContent, /Edge.*Chrome/);
+  assert.match(nodes.help.textContent, /尚未|暂未/);
   assert.doesNotMatch(nodes.help.textContent, /untrusted/);
   online = true;
   await nodes.recheck.click();

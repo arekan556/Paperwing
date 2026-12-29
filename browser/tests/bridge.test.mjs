@@ -335,6 +335,53 @@ test("popup scan only runs on demand, adds chosen media and leaves sending expli
   delete globalThis.chrome;
 });
 
+test("desktop platforms share one platform lookup and never send OS, architecture or user agent", async () => {
+  for (const os of ["win", "mac", "linux"]) {
+    const m = mockExtension();
+    let lookups = 0;
+    m.chrome.runtime.getPlatformInfo = async () => { lookups++; return { os, arch: "x86-64" }; };
+    const requests = [
+      ping(m.chrome, false, "Chrome/131.0.0 private-info"),
+      ping(m.chrome, true, "Chrome/131.0.0 Edg/131.0.0 private-info"),
+      sendLinks(one, m.chrome.runtime)
+    ];
+    assert.deepEqual(await Promise.all(requests), [connected, connected, 1]);
+    assert.equal(lookups, 1);
+    assert.deepEqual(m.calls, [
+      { host: HOST, payload: pingPayload },
+      { host: HOST, payload: { ...pingPayload, browser: "edge", automatic: true } },
+      { host: HOST, payload: { links: [one] } }
+    ]);
+  }
+});
+
+test("unsupported platforms leave downloads alone even with saved access and a restored receipt", async () => {
+  const m = mockExtension(true);
+  let ports = 0, searches = 0;
+  m.chrome.runtime.getPlatformInfo = async () => ({ os: "android" });
+  m.chrome.runtime.connectNative = () => { ports++; throw Error("unexpected port"); };
+  m.chrome.downloads.search = async () => { searches++; return [item]; };
+  m.store["draft:42"] = { receipt, startTime: item.startTime, created: m.clock.now(), target: "a".repeat(64) };
+  m.alarmsSet.add("draft:42");
+  await watchDownloads(m.chrome, m.clock);
+  let reads = 0;
+  const get = m.chrome.storage.local.get;
+  m.chrome.storage.local.get = (...args) => { reads++; return get(...args); };
+  await m.listeners.created({ ...item, id: 43 });
+  await m.tick();
+  assert.deepEqual({ ports, searches, reads }, { ports: 0, searches: 0, reads: 0 });
+  assert.equal(m.alarmsSet.size + m.timers.size, 0);
+  assert.equal((await preferences(m.chrome)).automatic, false);
+  await assert.rejects(ping(m.chrome, true), LinkError);
+  await assert.rejects(sendLinks(one, m.chrome.runtime), LinkError);
+  await assert.rejects(setAutomatic(m.chrome, true), LinkError);
+  assert.equal(m.state.requests, 0);
+  await setAutomatic(m.chrome, false);
+  assert.equal(m.state.removes, 1);
+  assert.deepEqual(m.calls, []);
+  assert.deepEqual(m.cancelled, []);
+});
+
 test("ping sends browser metadata only, validates capabilities and never renders host errors", async () => {
   const mock = mockExtension();
   assert.deepEqual(await ping(mock.chrome, false, "Edg/131.0.0"), connected);
@@ -953,8 +1000,9 @@ test("resource scan keeps safe query values, caps results and excludes fragments
   assert.equal(prepare(rows.map(row => row.url).join("\n")).links.length, 100);
 });
 
-async function resourcePopup(t, records, page = one) {
+async function resourcePopup(t, records, page = one, os) {
   const mock = mockExtension();
+  if (os) mock.chrome.runtime.getPlatformInfo = async () => ({ os });
   mock.chrome.tabs.onUpdated = { addListener(fn) { mock.listeners.tabUpdate = fn; } };
   mock.chrome.tabs.query = async () => [{ id: 9, url: page }];
   const html = await fixture("extension/popup.html");
@@ -1299,6 +1347,19 @@ test("the unedited page URL opens the four-row picker with exact size and select
   protocol.listeners.change();
   await nodes.send.click();
   assert.deepEqual(mock.calls.at(-1).payload, { links: [fields[1], fields[6]] });
+});
+
+test("unsupported platforms can inspect and review a page locally without sending or requesting access", async t => {
+  const { nodes, mock, scans } = await resourcePopup(t, examples, website, "android");
+  await nodes.send.click();
+  assert.equal(scans(), 1);
+  await nodes.results.children[0].children[0].click();
+  assert.equal(nodes.send.disabled, true);
+  await nodes.review.click();
+  assert.equal(nodes.links.value, two);
+  assert.equal(nodes.send.disabled, true);
+  assert.equal(mock.state.requests, 0);
+  assert.deepEqual(mock.calls, []);
 });
 
 test("an ordinary web page with no matches is never the fallback download", async t => {

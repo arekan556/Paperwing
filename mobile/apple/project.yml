@@ -1,0 +1,104 @@
+# Generate on macOS with XcodeGen. Requires the Swift 5.9+ compiler in Xcode 15+.
+# From this directory run xcodegen generate, then open Paperwing.xcodeproj.
+# Select the shared Paperwing scheme and an installed iPhone or iPad simulator. Press Command-U for tests.
+# Set your team, unique bundle prefix and registered App Group in project settings before signing.
+name: Paperwing
+options:
+  xcodeVersion: "15.0"
+  developmentLanguage: zh-Hans
+  deploymentTarget:
+    iOS: "16.0"
+
+settings:
+  base:
+    PAPERWING_BUNDLE_ID: app.paperwing.mobile
+    PAPERWING_APP_GROUP: group.$(PAPERWING_BUNDLE_ID)
+    SWIFT_VERSION: "5.0" # Xcode's Swift 5 language mode
+    TARGETED_DEVICE_FAMILY: "1,2"
+    SUPPORTS_MACCATALYST: NO
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGN_STYLE: Automatic
+
+targets:
+  Paperwing:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+        excludes: ["Info.plist", "*.entitlements"]
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(PAPERWING_BUNDLE_ID)
+        INFOPLIST_FILE: App/Info.plist
+        CODE_SIGN_ENTITLEMENTS: App/Paperwing.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    dependencies:
+      - target: PaperwingShare
+        embed: true
+      - target: PaperwingSafari
+        embed: true
+
+  PaperwingShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ShareExtension
+        excludes: ["Info.plist", "*.entitlements"]
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(PAPERWING_BUNDLE_ID).share
+        INFOPLIST_FILE: ShareExtension/Info.plist
+        CODE_SIGN_ENTITLEMENTS: ShareExtension/PaperwingShare.entitlements
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+
+  PaperwingSafari:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: SafariExtension
+        excludes: ["Info.plist", "*.entitlements"]
+      - path: Shared
+      - path: WebExtension
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(PAPERWING_BUNDLE_ID).safari
+        INFOPLIST_FILE: SafariExtension/Info.plist
+        CODE_SIGN_ENTITLEMENTS: SafariExtension/PaperwingSafari.entitlements
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+    dependencies:
+      - sdk: SafariServices.framework
+
+  # Unhosted tests run on a simulator without launching a background session or opening a real inbox.
+  PaperwingTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+      - path: Shared
+      - path: App/DownloadFiles.swift
+      - path: App/DownloadRecord.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(PAPERWING_BUNDLE_ID).tests
+        GENERATE_INFOPLIST_FILE: YES
+
+schemes:
+  Paperwing:
+    build:
+      targets:
+        Paperwing: all
+        PaperwingTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - PaperwingTests
+    archive:
+      config: Release

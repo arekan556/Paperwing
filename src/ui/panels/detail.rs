@@ -550,7 +550,11 @@ impl Desktop {
                             "detail-delete",
                             "trash",
                             if t.status == Status::Removed {
-                                "永久删除"
+                                if cfg!(windows) {
+                                    "永久删除"
+                                } else {
+                                    "仅删除记录"
+                                }
                             } else {
                                 "删除任务"
                             },

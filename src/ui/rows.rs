@@ -79,7 +79,7 @@ impl Desktop {
                 this.list.select(
                     this.store.tasks(),
                     &gid,
-                    keys.control || keys.platform,
+                    shortcut_pressed(&keys),
                     keys.shift,
                 );
                 if event.click_count() == 2 && !keys.modified() {
@@ -289,7 +289,15 @@ fn action_button(
         RowAction::ChangeSource => ("link", "更换链接", BLUE),
         RowAction::Restore => ("undo", "还原记录", BLUE),
         RowAction::Details => ("info", "任务详情", GRAY),
-        RowAction::Delete if tab == Tab::Trash => ("trash", "永久删除…", RED),
+        RowAction::Delete if tab == Tab::Trash => (
+            "trash",
+            if cfg!(windows) {
+                "永久删除…"
+            } else {
+                "仅删除记录…"
+            },
+            RED,
+        ),
         RowAction::Delete => ("trash", "移至回收站", RED),
     };
     row()

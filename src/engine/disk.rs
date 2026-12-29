@@ -22,10 +22,9 @@ fn probe(path: &Path) -> Option<(PathBuf, u64)> {
     if let Ok(value) = TEST_FREE.try_with(|&value| value) {
         return value.map(|free| (path.to_owned(), free));
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     {
-        use std::{io::ErrorKind, os::windows::ffi::OsStrExt, ptr::null_mut};
-        use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+        use std::io::ErrorKind;
         // A new job may target a directory that does not exist yet. Only
         // ascend missing paths. Never substitute another volume on an I/O
         // or permission error at a mounted directory.
@@ -36,27 +35,61 @@ fn probe(path: &Path) -> Option<(PathBuf, u64)> {
             match fs::metadata(parent) {
                 Ok(meta) if meta.is_dir() => {}
                 Ok(_) if parent == path => continue,
-                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) if e.kind() == ErrorKind::NotFound => {
+                    // A dangling symlink may later resolve on a different volume.
+                    if !matches!(fs::symlink_metadata(parent), Err(e) if e.kind() == ErrorKind::NotFound)
+                    {
+                        return None;
+                    }
+                    continue;
+                }
                 _ => return None,
             }
             let directory = fs::canonicalize(parent).ok()?;
-            let mut wide: Vec<_> = directory.as_os_str().encode_wide().collect();
-            // UNC shares require a trailing backslash.
-            if !wide.ends_with(&[b'\\' as u16]) {
-                wide.push(b'\\' as u16);
-            }
-            wide.push(0);
-            let mut free = 0;
-            // SAFETY: the canonical directory is NUL terminated. The first
-            // output reflects this caller's quota, unlike total free space.
-            let ok =
-                unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, null_mut(), null_mut()) };
-            return (ok != 0).then_some((directory, free));
+            return volume_free(&directory).map(|free| (directory, free));
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, unix)))]
     let _ = path;
     None
+}
+
+#[cfg(unix)]
+fn volume_free(directory: &Path) -> Option<u64> {
+    use std::{ffi::CString, mem::MaybeUninit, os::unix::ffi::OsStrExt};
+    let path = CString::new(directory.as_os_str().as_bytes()).ok()?;
+    let mut out = MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: path is NUL terminated and out is writable for one statvfs.
+    if unsafe { libc::statvfs(path.as_ptr(), out.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    // SAFETY: statvfs initialized the structure on success. Use the blocks
+    // available to the calling user, measured in fundamental allocation units.
+    let info = unsafe { out.assume_init() };
+    let unit = if info.f_frsize > 0 {
+        info.f_frsize
+    } else {
+        info.f_bsize
+    };
+    #[allow(clippy::unnecessary_cast)]
+    (unit > 0).then(|| (info.f_bavail as u64).saturating_mul(unit as u64))
+}
+
+#[cfg(windows)]
+fn volume_free(directory: &Path) -> Option<u64> {
+    use std::{os::windows::ffi::OsStrExt, ptr::null_mut};
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let mut wide: Vec<_> = directory.as_os_str().encode_wide().collect();
+    // UNC shares require a trailing backslash.
+    if !wide.ends_with(&[b'\\' as u16]) {
+        wide.push(b'\\' as u16);
+    }
+    wide.push(0);
+    let mut free = 0;
+    // SAFETY: the canonical directory is NUL terminated. The first
+    // output reflects this caller's quota, unlike total free space.
+    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, null_mut(), null_mut()) };
+    (ok != 0).then_some(free)
 }
 
 /// Bytes already occupying this job's own file. Reservations are reusable
@@ -153,13 +186,29 @@ mod tests {
             .await;
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     #[test]
     fn disk_space_finds_the_volume_for_a_future_subdirectory() -> Result<()> {
         let root = tempfile::tempdir()?;
         let future = root.path().join("未创建").join("下载");
         assert!(available(&future).is_some());
         assert!(!future.exists());
+        assert!(available(Path::new("unresolved/path")).is_none());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn disk_space_does_not_assume_the_parent_of_a_dangling_link() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let alias = root.path().join("alias");
+        std::os::unix::fs::symlink(root.path().join("missing"), &alias)?;
+        assert!(available(&alias.join("downloads")).is_none());
+        fs::create_dir(root.path().join("missing"))?;
+        assert_eq!(
+            probe(&alias.join("downloads")).unwrap().0,
+            fs::canonicalize(&alias)?
+        );
         Ok(())
     }
 }

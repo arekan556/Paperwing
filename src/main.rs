@@ -20,6 +20,8 @@ mod system;
 #[cfg(windows)]
 mod tray;
 mod ui;
+// The existing signed feed contains a Windows executable and its installer.
+#[cfg(windows)]
 mod update;
 mod verify;
 
@@ -89,10 +91,18 @@ fn report(error: impl std::fmt::Display) {
 }
 
 fn launch() -> Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--version")) {
+        println!(concat!("Paperwing ", env!("CARGO_PKG_VERSION")));
+        return Ok(());
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--apply-staged-update"))
     {
+        #[cfg(windows)]
         return update::install::apply();
+        #[cfg(not(windows))]
+        anyhow::bail!("当前平台请使用同平台发布包更新 Paperwing");
     }
+    #[cfg(windows)]
     if update::install::in_progress() {
         // A Native Messaging disconnect leaves the browser's download alone.
         if let Some(arg) = std::env::args_os().nth(1)
@@ -134,6 +144,7 @@ fn launch() -> Result<()> {
     };
     #[cfg(windows)]
     let profile_id = tray::profile_id(&dir);
+    #[cfg(windows)]
     if std::env::args_os().len() == 1
         && let Ok(Some(staged)) = update::install::interrupted()
         && rfd::MessageDialog::new()
@@ -196,7 +207,16 @@ fn launch() -> Result<()> {
                     }),
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_min_size: Some(size(px(860.), px(560.))),
-                    app_id: Some("paperwing.desktop".into()),
+                    #[cfg(target_os = "linux")]
+                    window_decorations: Some(gpui::WindowDecorations::Client),
+                    app_id: Some(
+                        if cfg!(target_os = "linux") {
+                            "paperwing"
+                        } else {
+                            "paperwing.desktop"
+                        }
+                        .into(),
+                    ),
                     ..Default::default()
                 },
                 move |window, cx| {

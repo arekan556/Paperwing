@@ -1,6 +1,7 @@
 {
   "extensionName": { "message": "Paperwing Download Manager" },
-  "extensionDescription": { "message": "Send selected links to the Paperwing desktop app for Windows x64. Review detected files and optional download handoffs." },
-  "requiresWindows": { "message": "Sending links and handing off downloads require the Paperwing desktop app for Windows x64. You can still inspect page resources." },
-  "setupHelp": { "message": "Open Paperwing for Windows x64. In 设置 → 浏览器扩展 (Settings → Browser extension), register or update Edge, then select 重新检测 (Retry)." }
+  "extensionDescription": { "message": "Send links to the Paperwing desktop app for Windows x64. macOS and Linux builds are not yet generally available." },
+  "requiresDesktop": { "message": "Sending links and handing off downloads require the matching Paperwing desktop app. Windows x64 is available. macOS and Linux builds are not yet generally available. You can still inspect page resources." },
+  "upgradeHelp": { "message": "The Paperwing desktop app is incompatible. Update the app for your operating system, then select 重新检测 (Retry)." },
+  "setupHelp": { "message": "Windows x64 is available. macOS and Linux builds are not yet generally available. In the matching Paperwing desktop app, open 设置 → 浏览器扩展 (Settings → Browser extension). Register or update Edge or Chrome for the current user, then select 重新检测 (Retry)." }
 }

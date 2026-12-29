@@ -198,8 +198,13 @@ impl Desktop {
                 );
             }
             let view = view.clone();
+            let delete_label = if trash && !cfg!(windows) {
+                "仅删除记录"
+            } else {
+                "删除"
+            };
             bar = bar.child(
-                tool("delete-selected", "trash", "删除").on_click(cx.listener(
+                tool("delete-selected", "trash", delete_label).on_click(cx.listener(
                     move |this, _, w, cx| this.ask_delete(view.actions.selected.clone(), w, cx),
                 )),
             );
@@ -444,7 +449,7 @@ impl Desktop {
     }
     fn footer(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let clarity = 1. - glass::frost(self.transparency());
-        let wide = window.viewport_size().width >= px(1160.);
+        let wide = chrome::content_size(window).width >= px(1160.);
         let speed = |glyph, color, tint, value| {
             row()
                 .flex_shrink_0()
@@ -462,7 +467,7 @@ impl Desktop {
                 )
                 .child(
                     div()
-                        .font_family("Segoe UI")
+                        .when(cfg!(windows), |d| d.font_family("Segoe UI"))
                         .min_w(px(59.))
                         .text_size(px(13.))
                         .font_weight(FontWeight::MEDIUM)
@@ -622,7 +627,9 @@ impl Render for Desktop {
         } else if let Some(gid) = self.details.as_ref() {
             Some(self.info_view(gid, cx))
         } else {
-            self.confirm.as_ref().map(|ids| self.confirm_view(ids, cx))
+            self.confirm
+                .as_ref()
+                .map(|prompt| self.confirm_view(prompt, cx))
         };
         col()
             .relative()

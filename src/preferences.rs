@@ -268,9 +268,11 @@ impl Extra {
             s.download_limit <= 1_000_000 * 1024,
             "分时下载上限应为 0 至 1000000 KiB/s"
         );
+        #[cfg(windows)]
         if !self.updates.full_url.is_empty() {
             crate::update::validate_mirror(&self.updates.full_url)?;
         }
+        #[cfg(windows)]
         if self.updates.automatic || !self.updates.source.is_empty() {
             ensure!(!self.updates.source().is_empty(), "请先填写更新源地址");
             feed(self.updates.source()).context("更新源无效")?;

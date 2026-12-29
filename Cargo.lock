@@ -5008,6 +5008,7 @@ dependencies = [
  "gpui-component",
  "httpdate",
  "image",
+ "libc",
  "librqbit",
  "librqbit-utp",
  "md4",
