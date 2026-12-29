@@ -1,0 +1,82 @@
+/* Shared links on the product page. */
+footer .wrap:has(.policy-link){flex-wrap:wrap;gap:8px 22px}
+#extension .policy-link{margin-top:12px}
+.guide .aside .text-link{display:flex;width:fit-content;max-width:100%;position:relative;z-index:1}
+.guide .aside .text-link+.text-link{margin-top:2px}
+.guide .sprig{pointer-events:none}
+@media(max-width:520px){
+ footer .wrap:has(.policy-link){display:grid;grid-template-columns:1fr auto;padding-block:22px}
+ footer .policy-link{grid-row:2;grid-column:1/-1}
+}
+
+.policy{
+ --ink:#0b214d;--text:#314f76;--link:#074cbd;--line:#ccdff3;
+ font:16px/1.8 "Segoe UI Variable","Segoe UI",system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
+ color:var(--ink);margin:0;background:linear-gradient(#f6fbff,white 1280px);
+ -webkit-text-size-adjust:100%;overflow-wrap:anywhere
+}
+.policy:before{content:"";position:absolute;inset:0 0 auto;height:490px;z-index:-1;background:radial-gradient(ellipse at 82% 0,#a6d6ff77,transparent 55%),linear-gradient(#e6f5ff,transparent)}
+.policy *{box-sizing:border-box}
+.policy .wrap{width:min(1100px,88%);margin:auto}
+.policy a{color:var(--link);text-underline-offset:4px}
+.policy a:hover{color:#003c89;text-decoration-thickness:2px}
+.policy :focus-visible{outline:3px solid #006ad8;outline-offset:4px;border-radius:6px}
+.policy .skip{position:fixed;top:-6em;left:10px;background:#fff;padding:6px 16px;z-index:3}
+.policy .skip:focus{top:10px}
+.policy header,.policy footer,.policy .brand,.policy button:not([hidden]){display:flex;align-items:center}
+.policy .brand{gap:9px}
+.policy button{border:0;background:none;cursor:pointer;gap:7px;min-height:44px;color:var(--ink);font-family:inherit;line-height:1.25;font-size:15px;font-weight:600}
+.policy button svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.7}
+.policy header,.policy footer{justify-content:space-between;min-height:94px}
+.policy footer{border-top:1px solid var(--line);padding:18px 0;gap:15px;flex-wrap:wrap;font-size:15px}
+.policy .cover{position:relative;isolation:isolate;overflow:hidden;border:1px solid #fff;border-radius:23px;padding:clamp(28px,4vw,52px);background:linear-gradient(122deg,#ffffffdb,#d0e9ffb3);box-shadow:0 16px 45px -26px #1954a643}
+.policy .cover:after{content:"";position:absolute;inset:0;pointer-events:none;z-index:-1;background:url("./assets/range.svg") right bottom / auto 85% no-repeat;mask-image:linear-gradient(98deg,transparent 65%,#000 99%)}
+.policy .eyebrow{font-size:15px;color:var(--link);letter-spacing:.04em;font-weight:600}
+.policy h1,.policy h2,.policy h3,.policy p,.policy dl,.policy dd{margin:0}
+.policy h1{font-size:clamp(37px,4.5vw,57px);letter-spacing:-.035em;line-height:1.22;margin:8px 0 14px;font-weight:720}
+.policy .byline{font-size:14px;display:flex;gap:6px;align-items:baseline;flex-wrap:wrap}
+.policy .byline a{margin-right:14px}
+.policy p,.policy dd{color:var(--text);text-wrap:pretty}
+.policy .lead{font-size:17px;max-width:700px;margin-top:24px}
+.policy .layout{display:grid;grid-template-columns:230px minmax(0,1fr);gap:clamp(36px,6vw,78px);align-items:start;padding-block:clamp(44px,6vw,76px)}
+.policy nav{position:sticky;top:36px;display:grid;border-left:2px solid #c7e0ff;font-size:15px;font-weight:600}
+.policy nav a{display:block;padding:8px 18px;text-decoration:none;margin-left:-2px;border-left:2px solid transparent}
+.policy nav a:hover,.policy nav a:focus-visible{border-color:#0668ef;background:#e5f1ff}
+.policy article{max-width:745px}
+.policy article section{scroll-margin-top:32px}
+.policy article section+section{border-top:1px solid var(--line);margin-top:42px;padding-top:42px}
+.policy h2{font-size:clamp(25px,2.3vw,30px);line-height:1.35;letter-spacing:-.02em;margin-bottom:16px}
+.policy h3,.policy dt{font-size:18px;font-weight:650;line-height:1.6;margin:24px 0 6px}
+.policy p+p{margin-top:14px}
+.policy .permissions{display:flex;gap:7px;flex-wrap:wrap;margin-top:10px}
+.policy code{font:13px/1.65 Consolas,monospace;display:inline-block;padding:1px 8px;color:#1e5798;background:#e8f3ff;border-radius:6px}
+.policy p.warning{font-size:15px;padding:14px 18px;border-inline-start:3px solid #1976e4;border-radius:3px 12px 12px 3px;color:#113c7b;background:#edf6ff}
+@media(max-width:930px){
+ .policy .layout{display:block;padding-top:24px}
+ .policy .cover:after{opacity:.35;mask-image:linear-gradient(90deg,transparent 55%,#000)}
+ .policy nav{position:static;display:flex;flex-wrap:wrap;gap:0 20px;border:none;margin-bottom:28px}
+ .policy nav a{padding:6px 0;margin:0;border-left:0;text-decoration:underline;text-underline-offset:4px}
+}
+@media(max-width:620px){
+ .policy{font-size:15.5px}
+ .policy .wrap{width:90%}
+ .policy .cover{border-radius:18px;padding:23px}
+ .policy h1{font-size:clamp(28px,8.5vw,40px)}
+ .policy .byline{font-size:13px;line-height:1.5;gap:3px 6px}
+ .policy .lead{font-size:15.5px;margin-top:18px}
+ .policy header{min-height:78px}
+ .policy .brand{gap:6px}
+ .policy .brand img:first-child{width:33px;height:auto}
+ .policy .brand img+img{width:106px;height:auto}
+ .policy button{font-size:14px;padding:0}
+ .policy nav{gap:0 16px;font-size:14px}
+ .policy h3,.policy dt{font-size:17px}
+ .policy article section+section{padding-top:30px;margin-top:30px}
+}
+@media print{
+ .policy,.policy .cover{background:white;box-shadow:none}
+ .policy .layout{display:block;padding-top:24px}
+ .policy nav,.policy .skip,.policy header button:not([hidden]),.policy footer,.policy .cover:after{display:none}
+ .policy h2,.policy h3,.policy dt{break-after:avoid}
+ .policy p,.policy dd{orphans:3;widows:3}
+}

@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#e7f5ff">
+  <meta name="description" content="了解 Microsoft Edge 上的 Paperwing 扩展如何处理链接、网页资源与下载，并管理权限和本机记录。">
+  <meta name="referrer" content="no-referrer">
+  <title>扩展隐私政策 · Paperwing</title>
+  <link rel="canonical" href="https://arekan556.github.io/Paperwing/privacy.html">
+  <link rel="alternate" hreflang="zh-CN" href="https://arekan556.github.io/Paperwing/privacy.html">
+  <link rel="alternate" hreflang="en" href="https://arekan556.github.io/Paperwing/privacy.html?lang=en">
+  <link rel="icon" href="./assets/app.png">
+  <link rel="stylesheet" href="./privacy.css">
+  <script defer src="./privacy.js"></script>
+</head>
+<body class="policy" id="top">
+  <a href="#main" class="skip" data-en="Skip to policy">跳到政策正文</a>
+  <header class="wrap">
+    <a class="brand" href="./" data-home><img src="./assets/app.png" width="43" height="43" alt=""><img src="./assets/paperwing.svg" width="133" height="32" alt="Paperwing"></a>
+    <button id="lang" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.4"/><ellipse cx="12" cy="12" rx="4" ry="9.4"/><path d="M2.6 12H21.4"/></svg><span lang="en">English</span></button>
+  </header>
+  <main class="wrap" id="main">
+    <section class="cover" aria-labelledby="title">
+      <div class="eyebrow">Microsoft Edge</div>
+      <h1 id="title" data-en="Extension privacy policy">扩展隐私政策</h1>
+      <p class="byline"><span><span data-en="Publisher">发布者</span> <a href="https://github.com/arekan556" rel="noreferrer">arekan556</a></span><span><span data-en="Effective">生效日期</span> <time datetime="2026-12-29" data-en="December 29, 2026">2026 年 12 月 29 日</time></span></p>
+      <p class="lead" data-en="The Paperwing extension for Microsoft Edge finds downloadable resources and sends links to the Paperwing Windows app on this computer. Sending links requires the app and a registered browser connection. No Paperwing account is needed.">Paperwing 的 Microsoft Edge 扩展用于查找下载资源，并把链接交给本机的 Paperwing Windows 桌面端。发送链接需要安装桌面端并注册浏览器连接，无需 Paperwing 账号。</p>
+    </section>
+    <div class="layout">
+      <nav aria-label="本页目录" data-label="On this page">
+        <a href="#access" data-en="What Edge provides">读取哪些信息</a>
+        <a href="#sharing" data-en="Where the data goes">数据去向</a>
+        <a href="#storage" data-en="Local storage">本机保存与期限</a>
+        <a href="#controls" data-en="Controls and deletion">管理权限与删除</a>
+        <a href="#contact" data-en="Contact and changes">联系与更新</a>
+      </nav>
+      <article>
+        <section id="access">
+          <h2 data-en="What Edge provides">读取哪些信息</h2>
+          <p data-en="Automatic capture and the floating resource panel are both off by default. You can grant or withdraw each permission separately. The extension is disabled in InPrivate windows.">自动接管和网页资源悬浮栏默认都关闭。你可以分别授权，也可以单独撤销。扩展不在 InPrivate 隐私窗口中运行。</p>
+          <h3 data-en="Sending a link or searching the current tab">手动发送与查找当前页</h3>
+          <p data-en="Opening the popup reads the active tab’s address to suggest a link. You can paste links or use the context menu to send a link, media address or links in selected text. When you search for resources, the extension checks the top-level page for links in text and element attributes, media sources, subtitles and the browser’s resource timing entries.">打开弹窗时，扩展会读取当前标签页地址，尝试填入可用链接。你可以手动粘贴链接，或通过右键菜单发送链接、媒体地址或选中文字中的链接。查找资源时，扩展检查顶层页面文字和元素属性中的链接、媒体来源、字幕及浏览器提供的资源计时记录。</p>
+          <p class="permissions"><code>activeTab</code> <code>contextMenus</code> <code>scripting</code></p>
+          <h3 data-en="Optional floating resource panel">可选的网页资源悬浮栏</h3>
+          <p data-en="If enabled, the extension can run its resource search automatically on regular HTTP and HTTPS pages. It examines selected completed GET requests, including their addresses, origins, tab and document IDs, status codes, content types and sizes. It uses these details locally to filter the list. It reads neither request nor response bodies and does not fetch every candidate to test it.">授权后，扩展可在普通 HTTP 和 HTTPS 网页上自动查找资源。它会在本机检查部分已完成的 GET 请求，结合地址、来源、标签页和文档标识、状态码、内容类型与大小筛选候选项。扩展不读取请求或响应正文，也不会逐一请求候选地址来测试它们。</p>
+          <p class="permissions"><code>webRequest</code> <code>http://*/*</code> <code>https://*/*</code></p>
+          <h3 data-en="Optional automatic download capture">可选的自动接管下载</h3>
+          <p data-en="When enabled, the extension checks new Edge downloads against your rules. It looks at the original and final URLs, referring site, filename, size, type, time, download ID, safety verdict and status. It sends an eligible public HTTPS file link to the local desktop app for confirmation. Edge keeps downloading until the app confirms that the task is queued. Only then can the extension cancel the matching active browser download.">开启后，扩展会检查 Edge 的新下载是否符合你的规则。判断时会用到原始和最终地址、来源网站、文件名、大小、类型、时间、下载标识、安全检查结果和状态。符合规则的公开 HTTPS 文件链接会送到本机桌面端等待确认。Edge 会继续下载，只有桌面端确认已入队，扩展才会取消匹配且仍在进行的浏览器下载。</p>
+          <p class="permissions"><code>downloads</code></p>
+        </section>
+        <section id="sharing">
+          <h2 data-en="Where the data goes">数据去向</h2>
+          <p data-en="The extension uses Edge’s native messaging channel to communicate with Paperwing on this computer. It sends links you choose or those eligible for automatic capture. Connection checks include the browser type, extension version and automatic capture setting. A receipt lets the popup request task status and byte counts.">扩展通过 Edge 的本机消息通道与这台电脑上的 Paperwing 通信，发送你选择的链接或符合自动接管规则的链接。检测连接时会传递浏览器类型、扩展版本和自动接管开关状态。弹窗可凭回执查询任务状态和传输字节数。</p>
+          <p data-en="The extension does not forward cookies, authorization headers, form contents, page text or browser download paths. It does not monitor the system clipboard. Even after filtering, a link can contain personal information in its path or query. Check the address before sending it. Only send links you are authorized to use.">扩展不转发 Cookie、身份验证请求头、表单内容、网页正文或浏览器下载路径，也不监视系统剪贴板。即使经过筛选，链接的路径或参数仍可能含有个人信息。发送前请检查地址，只发送有权使用的链接。</p>
+          <p data-en="Scans and rules run locally. The extension does not upload browsing or download data to the publisher, sell it, use it for advertising or send it to analytics providers. It does not use a cloud relay.">扫描与规则匹配都在本机进行。扩展不会将浏览或下载数据上传给发布者、出售、用于广告或提供给分析服务商，也不通过云端中转。</p>
+          <p data-en="If you preview or download a resource, the desktop app contacts the relevant servers. They can see your IP address and the requested resource. For magnets, torrents and eD2k, peers and discovery services such as trackers may see your IP address and a file or torrent identifier, including during metadata lookup. Desktop clipboard monitoring is a separate setting.">当你解析或下载资源时，桌面端会连接相应服务器。对方可以看到你的 IP 地址和请求的资源。使用磁力、BT 种子或 eD2k 时，节点和 Tracker 等查源服务可能看到你的 IP 地址及文件或种子标识，获取元数据时也可能发生。桌面端的剪贴板监听由单独的设置控制。</p>
+          <p class="permissions"><code>nativeMessaging</code></p>
+        </section>
+        <section id="storage">
+          <h2 data-en="What stays on this computer">本机保存与期限</h2>
+          <dl>
+            <dt data-en="Resource lists">候选资源</dt>
+            <dd data-en="The extension holds scan results in memory. Its background request cache is limited to 32 tabs and 100 entries per document. Navigating away, closing tabs, disabling the panel or the background worker stopping can clear these entries. The extension does not write the scan list to persistent storage.">扫描结果保留在内存中。后台请求缓存最多覆盖 32 个标签页，每份文档至多 100 条。切换网页、关闭标签页、关闭悬浮栏或后台进程停止时，相应缓存可能被清除。扩展不把扫描列表写入持久存储。</dd>
+            <dt data-en="Edge profile">Edge 浏览器配置</dt>
+            <dd data-en="Your rules, excluded domains and automatic capture preference remain in the current Edge profile until changed or cleared. For a pending handoff, the extension saves the download ID, timestamps, a receipt and a fingerprint of the addresses so it can resume checking after a restart. It removes this pending record when processing finishes. A draft usually expires after three minutes. A queue operation in progress may take up to three more minutes.">规则、例外域名和自动接管偏好保存在当前 Edge 配置中，直到你修改或清除。为在重启后核对未完成的接管，扩展暂存下载标识、时间、回执和地址指纹，处理结束后移除这条待确认记录。草稿通常在 3 分钟后过期，已在入队的任务可能再等最多 3 分钟。</dd>
+            <dt data-en="Recent activity">最近的操作</dt>
+            <dd data-en="Open Records in the extension to see up to 12 entries from the last 15 minutes of this session. They include time and status, and may include a count, reason or receipt. They contain no URL, filename or local path. Edge keeps its own history separately.">扩展的「记录」显示本次会话近 15 分钟内最多 12 条操作，包含时间、状态，以及必要的数量、原因或回执，不包含网址、文件名或本地路径。Edge 自己的历史记录单独管理。</dd>
+            <dt data-en="Desktop app">桌面端</dt>
+            <dd data-en="The app stores its last connection status, drafts and receipts locally. Accepted or cancelled receipts become eligible for cleanup after one hour. Source links, filenames, save paths and task status may remain in the queue and history until you remove the tasks. Removing the extension does not erase desktop data or downloaded files.">应用在本机保存最近的连接状态、草稿和回执。已确认或取消的回执满一小时后，会在后续清理时移除。来源链接、文件名、保存路径和任务状态等信息可能留在队列与历史记录中，直到你移除任务。卸载扩展不会清除桌面端数据和已下载的文件。</dd>
+          </dl>
+          <p class="permissions"><code>storage</code> <code>alarms</code></p>
+        </section>
+        <section id="controls">
+          <h2 data-en="Manage access or remove data">管理权限与删除</h2>
+          <h3 data-en="Review or withdraw permissions">查看与撤销权限</h3>
+          <p data-en="In the extension’s capture settings, turn off Automatic download capture or the Floating resource panel to revoke the corresponding access. If download access remains, choose Revoke download permission. Check site access under Manage extensions in Edge. Excluding a domain filters results but does not change the site permission granted by Edge. Hiding the panel on one page does not disable it elsewhere.">在扩展「接管设置」中，关闭「自动接管下载」或「网页资源悬浮栏」即可请求撤销相应权限。若下载权限仍在，点「撤销下载权限」。在 Edge 的「管理扩展」中可检查网站访问范围。例外域名只用于筛选，不会缩小 Edge 已授予的权限。在单个页面隐藏悬浮栏也不会关闭其他网页上的悬浮栏。</p>
+          <h3 data-en="Remove local records">清除本机记录</h3>
+          <p data-en="To stop extension activity, disable or remove Paperwing in Edge. Remove the extension from each relevant profile to clear its local storage. Remove the desktop connection under Settings → Browser extension if you no longer need it. This does not cancel downloads already queued in the app.">要停止扩展活动，可在 Edge 中禁用或卸载 Paperwing。分别从使用过的配置中卸载扩展，以清除扩展本地存储。不再使用时，也可在桌面端「设置 → 浏览器扩展」中移除注册。已加入桌面端的任务不会因此取消。</p>
+          <p data-en="Inspect a download in Task details. To erase its history, move it to the app’s recycle bin and choose permanent deletion.">在桌面端的「任务详情」中可查看下载信息。要清除历史，将任务移到应用内的回收站，再选择永久删除。</p>
+          <p class="warning"><strong data-en="To keep a completed file, uncheck “Also delete local files” before confirming deletion.">若要保留已下载的文件，请先取消勾选「同时删除本地文件」，再确认删除。</strong></p>
+        </section>
+        <section id="contact">
+          <h2 data-en="Contact and policy updates">联系与更新</h2>
+          <p><span data-en="For general privacy questions, contact the publisher through ">如有一般性隐私问题，请通过 </span><a href="https://github.com/arekan556/Paperwing/issues" rel="noreferrer">GitHub Issues</a><span data-en=". This is a public channel. Never post personal data, private links, passwords, tokens, logs or screenshots containing sensitive information."> 联系发布者。该渠道公开可见，请勿提交个人资料、私人链接、密码、令牌、日志或含敏感信息的截图。</span></p>
+          <p><span data-en="GitHub Pages hosts this policy and logs visitors’ IP addresses for security. See the ">本页由 GitHub Pages 托管。访问时，GitHub 会出于安全目的记录访问者的 IP 地址。详见 </span><a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement" rel="noreferrer" data-en="GitHub privacy statement">GitHub 隐私声明</a><span data-en=".">。</span></p>
+          <p data-en="If extension features or data practices change, we will revise this page and the effective date.">若扩展功能或数据处理方式发生变化，我们会更新此页及生效日期。</p>
+        </section>
+      </article>
+    </div>
+  </main>
+  <footer class="wrap"><a href="./#extension" data-home data-en="Back to the extension guide">返回扩展使用说明</a><a href="#top" data-en="Back to top ↑">回到顶部 ↑</a></footer>
+</body>
+</html>
